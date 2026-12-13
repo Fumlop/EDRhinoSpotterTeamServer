@@ -203,6 +203,130 @@ Each entry carries `id` (the server's row id), `spotted_by`, `terrain`, and
 `"features": ["deleted"]` (plugin 8.1.0) also gets deleted deposits, with
 `"deleted": true`; without it they are left out.
 
+## Porting your own data into this server
+
+Two ways. Back up first (`deposits_cli.py backup`).
+
+**A. Send it like RhinoSpotter does (recommended).** Add one commander per
+original spotter (or one "Import" commander) and POST your deposits to
+`/submit` with their key, 50 per request, at most 120 requests a minute. The
+server matches duplicates (same body and material within 100 m), checks every
+entry, fills the lookup tables and numbers `rev`. Each entry:
+
+| Field | Required | Value |
+|---|---|---|
+| `system`, `body` | yes | names, up to 64 characters |
+| `material` | yes | a surface material as RhinoSpotter spells it: `Monazite`, `Low Temp Diamonds`, ... (`MATERIALS` in `deposits_server.py`) |
+| `location` | yes | location number on the body, 0..999 |
+| `rigs` | yes | 0..99 |
+| `latitude`, `longitude` | yes | degrees, -90..90 and -180..180 |
+| `amount` | yes | `Low`, `Medium`, `High`, `Depleted` or null |
+| `density` | yes | `Low`, `Medium`, `High` or null |
+| `depleted` | yes | true / false |
+| `depleted_at`, `marked_at` | yes | ISO 8601, `2025-03-01T18:30:00Z`, or null; not before 2014-12-16 |
+| `planet_radius` | no | m, 1..1e8 |
+| `system_address` | no | the journal's `SystemAddress` |
+| `terrain` | no | `flat` or `hills` |
+| `mined_again_at` | no | ISO 8601 |
+
+Old `marked_at` dates do not count against the 250 new deposits a day.
+
+**B. Insert with SQL, then let `upgrade` tidy up.** Stop the server, insert
+your rows, run `deposits_cli.py upgrade`, start the server. `upgrade` merges
+rows of the same body and material within 100 m (the lowest `id` stays, so rows
+already in the db win) and gives every row without a `rev` one, so plugins
+download them. Rules:
+
+- Names go into `system`, `body`, `material`; a deposit points at their `id`.
+  `amount` (`Depleted`, `Low`, `Medium`, `High`) and `density` (`Low`, `Medium`,
+  `High`) are filled by `init`: look them up by name.
+- `commander_id` is the spotter: add commanders first (admin page or
+  `deposits_cli.py add`), never by SQL, so each gets a real key.
+- Times are naive UTC text: `2025-03-01 18:30:00.000000`.
+- Leave `rev`, `deleted_time`, `depleted_by_id` and `import_state_id` empty.
+
+Example, one deposit (tested: inserted twice 33 m apart, `upgrade` keeps one):
+
+```sql
+INSERT OR IGNORE INTO system (name) VALUES ('Aramo');
+INSERT OR IGNORE INTO body (name) VALUES ('Aramo AB 1 a');
+INSERT OR IGNORE INTO material (name) VALUES ('Monazite');
+INSERT INTO deposit (system_id, body_id, material_id, location, latitude, longitude, planet_radius,
+                     system_address, density_id, amount_id, depleted, rigs, terrain, commander_id,
+                     marked_time, uploaded_time)
+VALUES ((SELECT id FROM system WHERE name = 'Aramo'),
+        (SELECT id FROM body WHERE name = 'Aramo AB 1 a'),
+        (SELECT id FROM material WHERE name = 'Monazite'),
+        1, 12.1, 40.2, 1800000.0, NULL,
+        (SELECT id FROM density WHERE name = 'Medium'),
+        (SELECT id FROM amount WHERE name = 'High'),
+        0, 4, 'hills',
+        (SELECT id FROM commander WHERE name = 'CMDR Importer'),
+        '2025-03-01 18:30:00.000000', '2026-12-13 12:00:00.000000');
+```
+
+SQL route checks nothing: a wrong material name or a latitude of 95 goes in as is.
+
+### Database schema
+
+SQLite, as `deposits_cli.py init` creates it (server 1.3.0). Indexes left out.
+
+```sql
+CREATE TABLE system   (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
+CREATE TABLE body     (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
+CREATE TABLE material (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
+CREATE TABLE amount   (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- Depleted, Low, Medium, High
+CREATE TABLE density  (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- Low, Medium, High
+CREATE TABLE import_state (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- pending, imported, rejected
+
+CREATE TABLE commander (
+    id           INTEGER PRIMARY KEY,
+    name         VARCHAR(100) NOT NULL UNIQUE,
+    access_key   VARCHAR(64) NOT NULL,           -- 64 hex
+    active       BOOLEAN NOT NULL,               -- 0: disabled
+    role         VARCHAR(10) DEFAULT 'user' NOT NULL,   -- user, admin
+    deleted_time DATETIME,                       -- set: deleted, hidden, key replaced
+    trial_until  DATETIME                        -- set: upload only until then; 9999-12-31: until allowed
+);
+
+CREATE TABLE deposit (
+    id               INTEGER PRIMARY KEY,
+    system_id        INTEGER REFERENCES system (id),
+    body_id          INTEGER REFERENCES body (id),
+    material_id      INTEGER REFERENCES material (id),
+    location         INTEGER,                    -- location number on the body
+    latitude         FLOAT,                      -- degrees
+    longitude        FLOAT,
+    planet_radius    FLOAT,                      -- m
+    system_address   INTEGER,                    -- journal SystemAddress
+    density_id       INTEGER REFERENCES density (id),
+    amount_id        INTEGER REFERENCES amount (id),
+    depleted         BOOLEAN,
+    depleted_time    DATETIME,                   -- when the Depleted mark was set
+    mined_again_time DATETIME,                   -- first ton that took the mark off
+    rigs             INTEGER,
+    terrain          VARCHAR(10),                -- flat, hills; the spotter's
+    depleted_by_id   INTEGER REFERENCES commander (id),
+    commander_id     INTEGER REFERENCES commander (id),   -- spotter (first upload)
+    marked_time      DATETIME,                   -- when the spotter marked it
+    import_state_id  INTEGER REFERENCES import_state (id),
+    uploaded_time    DATETIME,                   -- first upload
+    deleted_time     DATETIME,                   -- admin delete: not downloaded
+    rev              INTEGER                     -- raised on every change; plugins download rev > their last
+);
+
+CREATE TABLE upload_token (
+    id           INTEGER PRIMARY KEY,
+    commander_id INTEGER NOT NULL REFERENCES commander (id) ON DELETE CASCADE,
+    token        VARCHAR(64) NOT NULL,           -- signed, about 150 characters
+    expires      DATETIME NOT NULL
+);
+
+CREATE TABLE setting (name VARCHAR(40) PRIMARY KEY, value VARCHAR(200) NOT NULL);   -- token_secret
+```
+
+All times are naive UTC. The exact DDL: `sqlite3 ed_deposits.db .schema`.
+
 ## Endpoints
 
 | | |
