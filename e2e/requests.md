@@ -25,6 +25,13 @@ Output: `e2e/out/requests-<timestamp>/report.txt`, one line per request with the
 - Download: pages missing deposits, `spotted_by` wrong, a deleted deposit still listed, `more`
   true forever after a delete of the newest rev.
 - Delete: a resend of a deleted deposit brings it back.
+- Terrain (1.2.0): the spotter's not stored or not downloaded; a teammate's taken; an upload without the
+  key (plugin 8.0.0) clears it; an unknown value refuses the entry instead of storing none.
+- depleted_by: not the commander who set the mark; still sent after mined again.
+- id missing in the download; `features: ["deleted"]` does not list a deleted deposit with `deleted: true`
+  and its position; a plugin without the feature gets it.
+- Commander delete: done without the name typed; the old key or token still works; the commander still
+  listed; their deposits lose `spotted_by`; added again, the old key works or the new one does not.
 
 ## What it does not cover
 

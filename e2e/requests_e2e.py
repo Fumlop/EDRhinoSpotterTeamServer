@@ -51,15 +51,27 @@ def call(url, body=None, form=None, headers=None):
         return 0, repr(exc)
 
 
-def submit(key, deposits, after=None):
+def submit(key, deposits, after=None, features=None):
     body = {"access_key": key, "deposits": deposits}
     if after is not None:
         body["after"] = after
+    if features is not None:
+        body["features"] = features
     status, text = call(UPLOAD + "/submit", body=body)
     try:
         return status, json.loads(text)
     except ValueError:
         return status, {"text": text[:200]}
+
+
+def download(key, after=0, features=None):
+    """Every page from `after` -> ({body: entry} of this run's deposits, last rev)."""
+    _, page = submit(key, [], after=after, features=features)
+    every = list(page.get("deposits", []))
+    while page.get("more"):
+        _, page = submit(key, [], after=page["rev"], features=features)
+        every += page.get("deposits", [])
+    return {d["body"]: d for d in every if d.get("body", "").startswith(f"E2E Req {RUN}")}, page.get("rev")
 
 
 AUTH = {"Authorization": "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode()}
@@ -131,8 +143,9 @@ def main():
     status, answer = submit(keys["Bravo"], [deposit("A", 10.0003, 20.0, depleted=True, depleted_at="2026-12-13T11:00:00Z")])
     _, later = submit(keys["Charlie"], [], after=top)
     a = {d["body"]: d for d in later.get("deposits", [])}.get(f"E2E Req {RUN} A", {})
-    check("6 Bravo marks A depleted: changed, Charlie's next download has A depleted",
-          status == 200 and answer.get("changed") == 1 and a.get("depleted") is True, a.get("depleted_at"))
+    check("6 Bravo marks A depleted: changed, Charlie's next download has A depleted, depleted_by Bravo",
+          status == 200 and answer.get("changed") == 1 and a.get("depleted") is True
+          and a.get("depleted_by") == names["Bravo"], {k: a.get(k) for k in ("depleted_at", "depleted_by")})
     status, answer = submit(keys["Alpha"], [a1])
     check("7 Alpha resends A without the mark: depleted stays (same)", status == 200 and answer.get("same") == 1, answer.get("same"))
     status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, mined_again_at="2026-12-13T09:00:00Z")])
@@ -140,9 +153,9 @@ def main():
     status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, mined_again_at="2026-12-13T12:00:00Z")])
     _, later = submit(keys["Charlie"], [], after=top)
     a = {d["body"]: d for d in later.get("deposits", [])}.get(f"E2E Req {RUN} A", {})
-    check("9 mined_again_at newer than the mark: depleted cleared for the team",
-          status == 200 and answer.get("changed") == 1 and a.get("depleted") is False and a.get("mined_again_at"),
-          a.get("mined_again_at"))
+    check("9 mined_again_at newer than the mark: depleted cleared for the team, depleted_by gone",
+          status == 200 and answer.get("changed") == 1 and a.get("depleted") is False and a.get("mined_again_at")
+          and a.get("depleted_by") is None and "depleted_by" in a, {k: a.get(k) for k in ("mined_again_at", "depleted_by")})
 
     bad = [deposit("Bad1", 1.0, 1.0, material="Painite"), deposit("Bad2", 2.0, 2.0, marked_at="2010-01-01T00:00:00Z"),
            deposit("Bad3", 95.0, 3.0), deposit("Good", 4.0, 4.0)]
@@ -179,6 +192,56 @@ def main():
     check("15 Alpha resends the deleted C: same, stays out of a full download",
           status == 200 and answer.get("same") == 1 and f"E2E Req {RUN} C" not in every
           and f"E2E Req {RUN} A" in every, f"same {answer.get('same')}, {len(every)} downloaded")
+
+    # 1.2.0: terrain, id, deleted flag, commander delete
+    mine, top = download(keys["Charlie"])
+    check("16 download entries carry the server id; terrain None before anyone sent one",
+          all(isinstance(d.get("id"), int) for d in mine.values()) and mine.get(f"E2E Req {RUN} A", {}).get("terrain", 0) is None,
+          sorted(d.get("id") for d in mine.values()))
+    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, terrain="hills")])
+    mine, _ = download(keys["Charlie"], top)
+    check("17 spotter Alpha sends terrain hills: changed, downloaded", status == 200 and answer.get("changed") == 1
+          and mine.get(f"E2E Req {RUN} A", {}).get("terrain") == "hills", answer.get("changed"))
+    status, answer = submit(keys["Bravo"], [deposit("A", 10.0003, 20.0, terrain="flat")])   # amount High as in 17: only terrain differs
+    check("18 teammate Bravo sends terrain flat: ignored (same)", status == 200 and answer.get("same") == 1, answer.get("same"))
+    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0)])
+    check("19 spotter upload without a terrain key (plugin 8.0.0): terrain kept (same)",
+          status == 200 and answer.get("same") == 1, answer.get("same"))
+    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, terrain="lava")])
+    mine_all, _ = download(keys["Charlie"])
+    check("20 spotter sends an unknown terrain 'lava': stored as none, not refused",
+          status == 200 and answer.get("changed") == 1 and mine_all.get(f"E2E Req {RUN} A", {}).get("terrain") is None,
+          answer.get("changed"))
+    flagged, _ = download(keys["Charlie"], features=["deleted"])
+    plain, _ = download(keys["Charlie"])
+    c = flagged.get(f"E2E Req {RUN} C", {})
+    check("21 features ['deleted']: the deleted C comes with deleted true, id and position; without it C is left out",
+          c.get("deleted") is True and isinstance(c.get("id"), int) and c.get("latitude") == 12.0
+          and f"E2E Req {RUN} C" not in plain and "deleted" not in plain.get(f"E2E Req {RUN} A", {}),
+          {k: c.get(k) for k in ("id", "deleted")})
+
+    bravo = commander_id(names["Bravo"]) or 0
+    _, home = call(ADMIN + "/", headers=AUTH)
+    wrong, page = call(ADMIN + f"/commanders/{bravo}/delete", form={"confirm": "Bravo"}, headers=BROWSER)
+    still, _ = submit(keys["Bravo"], [])
+    check("22 delete Bravo with a wrong name typed: refused, key still works",
+          f'action="/commanders/{bravo}/delete"' in home and "not deleted" in page and still == 200, f"{wrong}, {still}")
+    status, _ = call(ADMIN + f"/commanders/{bravo}/delete", form={"confirm": names["Bravo"]}, headers=BROWSER)
+    dead, _ = submit(keys["Bravo"], [])
+    _, home = call(ADMIN + "/", headers=AUTH)
+    submit(keys["Alpha"], [deposit("A", 10.0, 20.0, depleted=True, depleted_at="2026-12-13T13:00:00Z")])
+    submit(keys["Bravo"], [])
+    mine, _ = download(keys["Charlie"])
+    check("23 delete Bravo with the name: key 401, gone from the commander list, deposits keep their names",
+          status in (200, 303) and dead == 401 and names["Bravo"] not in home
+          and mine.get(f"E2E Req {RUN} A", {}).get("spotted_by") == names["Alpha"], f"{status}, key {dead}")
+    status, new_key = add_commander(names["Bravo"])
+    old, _ = submit(keys["Bravo"], [])
+    fresh, _ = submit(new_key or "x", [])
+    _, home = call(ADMIN + "/", headers=AUTH)
+    check("24 add Bravo again: a new key works, the old one stays 401, back in the list",
+          status == 200 and new_key and new_key != keys["Bravo"] and old == 401 and fresh == 200 and names["Bravo"] in home,
+          f"old {old}, new {fresh}")
 
 
 if __name__ == "__main__":
