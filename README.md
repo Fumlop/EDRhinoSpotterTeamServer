@@ -20,15 +20,17 @@ stop a request or an entry. All three on one page: [flow.html](flow.html).
 
 1. Install: `./install.sh` (Linux / Raspberry Pi) or `install.bat` (Windows).
    It needs Python 3.13 or newer (Debian / Pi OS: `apt install python3 python3-venv`),
-   makes `.venv` with the packages, copies `example.env` to `.env` and creates
-   the database. Run it again after an update: it keeps `.env`, the database
-   and the keys, and upgrades an older database.
+   makes `.venv` with the packages, copies `example.env` to `.env` with a new
+   admin password and creates the database. Run it again after an update: it
+   keeps `.env`, the database and the keys, and upgrades an older database.
+   Without install the server creates an empty database on its first start.
 2. Optional: change port, database path, limits or backups in `.env`.
-3. Add each commander: `.venv/bin/python deposits_cli.py add "CMDR Name"`
-   (Windows: `.venv\Scripts\python.exe ...`) - prints their access key.
-4. Start the server: `./run_server.sh` (Linux) or `run_server.bat` (Windows).
+3. Start the server: `./run_server.sh` (Linux) or `run_server.bat` (Windows).
    Both read `HOST`, `PORT` and `LIMIT_CONCURRENCY` from `.env`
    (default 127.0.0.1, 9000, 20).
+4. Add each commander in the admin UI (below), or with
+   `.venv/bin/python deposits_cli.py add "CMDR Name"` (Windows: `.venv\Scripts\python.exe ...`).
+   Both show their access key.
 5. Give each commander the server URL and their key. They enter both in
    EDMC > File > Settings > RhinoSpotter.
 
@@ -50,13 +52,29 @@ reads the environment first, then `.env` beside the server
 (`DEPOSITS_ENV=<path>` for another file), then the default. A value that is
 not a number where one is needed stops the start with a message naming the key.
 
+## Admin UI
+
+A web page for the admin: add commanders (shows the key once), disable or
+enable them, role user or admin (no difference for uploads yet; for a later admin login), server status (deposits, newest upload, database size, last backup,
+a newer release), back up now, find deposits by system, body, material or
+commander and delete them.
+
+- Address: `http://127.0.0.1:9001/` on the server machine (`ADMIN_HOST`, `ADMIN_PORT` in `.env`).
+  From another PC on your network: set `ADMIN_HOST` to the server's LAN address, or use an
+  SSH tunnel (`ssh -L 9001:127.0.0.1:9001 pi@server`).
+- Password: `ADMIN_PASSWORD` in `.env` (any user name). `install` sets one in a new `.env`;
+  without one the admin UI is off. 10 wrong passwords lock that address for 10 minutes.
+- Plain http, not https: never forward the admin port through the https proxy or your router.
+- Delete: the deposit leaves the team download and a resend does not bring it back.
+  Teammates who already have it keep it. Undo: restore a backup.
+
 ## Admin commands
 
 | Command | Does |
 |---|---|
 | `python deposits_cli.py init` | Creates `ed_deposits.db`. Refuses if it exists; `--force` deletes its data. |
-| `python deposits_cli.py add "CMDR Name"` | New commander, prints the key |
-| `python deposits_cli.py list` | All commanders, active or disabled, with the first 4 characters of each key |
+| `python deposits_cli.py add "CMDR Name" [--admin]` | New commander (role user, or admin), prints the key |
+| `python deposits_cli.py list` | All commanders, active or disabled, role, the first 4 characters of each key |
 | `python deposits_cli.py disable "CMDR Name"` | That key is refused from now on |
 | `python deposits_cli.py upgrade` | Updates a database from the example before 8.0.0 (see below) |
 | `python deposits_cli.py backup` | Copies the database into `backups/` now |
@@ -159,6 +177,13 @@ Browse the data with [DB Browser for SQLite](https://sqlitebrowser.org/).
 
 What the plugin sends: [docs/UPLOAD.md](https://github.com/Fumlop/EDRhinoSpotter/blob/main/docs/UPLOAD.md) in the
 [RhinoSpotter plugin repo](https://github.com/Fumlop/EDRhinoSpotter).
+
+## Tests
+
+`e2e/deposits_server_e2e.py` drives this server with the real RhinoSpotter plugin: install,
+upgrade, uploads, team download, limits, admin UI, update. It needs the plugin checkout
+(`PLUGIN_DIR`, default the EDMC plugins folder) and runs with the plugin's Python 3.13.
+Checks and blind spots: `e2e/deposits_server.md`. Not part of a release download.
 
 ## Contact
 

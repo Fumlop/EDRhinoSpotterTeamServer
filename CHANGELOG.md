@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+
+- Admin UI on its own port (127.0.0.1:9001 by default, `ADMIN_HOST`, `ADMIN_PORT`), password `ADMIN_PASSWORD` (12+ characters; off without one; `install` sets one in a new `.env`): commanders (add with key shown once, disable, enable), status, back up now, find and delete deposits (one, or all of a commander after typing the name). Basic auth; 10 wrong passwords per address lock it for 10 min; POSTs only from its own page (Sec-Fetch-Site, else Origin); not frameable. A short password, an `ADMIN_HOST` that is not loopback/LAN (0.0.0.0 included) or a taken port keep only the admin UI off, with an ERROR line.
+- Deleted deposits (`deleted_time`; `upgrade` adds the column): out of the team download; a resend counts as `same` and does not bring them back; a live deposit within 100 m wins over a deleted one. Teammates' copies stay until the plugin learns "deleted on server" (EDRhinoSpotter #51).
+- Commander role `user` or `admin` (`role`; `upgrade` adds it, existing ones `user`; `deposits_cli.py add --admin`, admin UI button). Uploads and downloads are the same for both; kept for a later hosted admin login.
+- Upload token signed: base64url JSON `name`, `role`, `exp` + HMAC-SHA256 (secret in the new `setting` table, made on first use), about 150 characters. Uploads still look the token up in the db (disable acts at once); `deposits_util.read_token()` reads name and role for a later admin login. Plugin 8.0.0 stores it as before.
+- First start without a database creates it (tables, lookups, owner-only); before, the server stopped and left an empty file. A db of another program is left alone; a missing `DEPOSITS_DB` folder stops the start with one line.
+- Update (`update.sh` / `update.bat`): downloads before it stops the server (a failed download changes nothing); stops only a server that answers `/health` (a stale `server.pid` naming another process stops the update instead); backs up the db before copying; zip entries with `..`, `\` or a drive letter skipped; the server is started again when the install fails; `update.bat` on one line.
+- `server.pid`, release check and admin UI start with uvicorn, not on import; `server.pid` is removed on a clean stop; the release check survives any error.
+- `python-multipart` in requirements.txt (admin forms).
+- E2E moved into this repo: `e2e/deposits_server_e2e.py` drives the RhinoSpotter plugin (`PLUGIN_DIR`); not in a release download. 141/141.
+
 ## 1.0.0
 
 First release as its own repository. Until now it was `examples/deposits_server` in
