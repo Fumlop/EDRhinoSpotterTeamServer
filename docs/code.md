@@ -1,172 +1,168 @@
 # Code guide
 
-How the server's code is laid out, file by file. The rules the server enforces
-(what is stored, who may change what, limits) are in the [README](../README.md);
-this page says where in the code they live and why the code is shaped that way.
-Docstrings in the code are one or two lines and point here with
-`Details: docs/code.md#<section>`.
+One line per function, file by file. The rules the server enforces (what is
+stored, who may change what, limits) are in the [README](../README.md).
+Functions starting with `_` are used only inside their file.
 
-Files, in the order a request touches them:
+Request path: `deposits_server.submit` -> `deposits_util.authenticate` ->
+`_write_batch` -> `clean_entry` -> `store` -> `deposits_util.find_deposit` ->
+answer with `changes` (download).
 
-| File | What it holds |
+
+## deposits_config
+
+| Function | What it does |
 |---|---|
-| `deposits_config.py` | settings from the environment or `.env` |
-| `deposits_orm.py` | tables (SQLAlchemy classes), db file, `create_tables`, `missing_columns` |
-| `deposits_server.py` | the upload server: `/submit`, `/health`, entry checks, storing |
-| `deposits_util.py` | lookups, matching, keys and tokens, `rev`, backups |
-| `deposits_admin.py` | the admin web page, in the same process on its own port |
-| `deposits_cli.py` | admin commands: `init`, `upgrade`, `add`, `list`, `disable`, `backup`, `import` |
-| `deposits_update.py` | release check and self-update |
+| `get(name, default)` | value from the environment, else `.env`, else `default`; typed like `default`; a bad value stops the program naming the key |
+| `_read(path)` | `.env` file -> `{KEY: value}` |
 
 
-## Settings
+## deposits_orm
 
-`deposits_config.get(name, default)` reads `name` from the environment first,
-then from `.env` beside the code (`DEPOSITS_ENV` names another file), else
-returns `default`. The type of `default` decides the type of the value: `get('PORT', 9000)`
-returns an int. A wrong type, or a number below 1, stops the program with a
-message naming the key, so a typo in `.env` cannot start a half-configured
-server. Every key is listed in `example.env`.
+| Function | What it does |
+|---|---|
+| `create_tables()` | drop and create every table, fill Amount / Density / ImportState |
+| `create_if_empty()` | `create_tables()` when the db file has no tables; True when it did |
+| `missing_columns()` | entries of `ADDED_COLUMNS` the db does not have yet (`upgrade` adds them) |
+| `_restrict(target)` | nullable foreign key column, ON DELETE RESTRICT |
 
-
-## Submit
-
-`deposits_server.submit` is the only endpoint the plugin calls. One POST does
-up to three things: store a batch, hand out an upload token, and answer a
-download page. The steps, each its own function:
-
-1. `limit_body` (middleware) refuses a body over `MAX_BODY` or without
-   `Content-Length` before it is read.
-2. `_check_request` checks the request's own fields: `access_key`, `deposits`
-   (a list, at most `MAX_BATCH`), `after`, `features`.
-3. `deposits_util.authenticate` finds the commander by upload token or access
-   key. This happens before `WRITE_LOCK`: a wrong key never waits for, or
-   blocks, a real upload.
-4. `_over_rate` counts requests per commander over the last 60 s.
-5. `_write_batch` stores the batch under `WRITE_LOCK` (see [Storing](#storing)).
-   An empty poll that already carries a token skips this step and the lock.
-6. The answer: counts, a new upload token when the access key was sent, and
-   `rev` or a download page (see [Download](#download)). A commander on trial
-   gets no `rev`, so their plugin never asks for a download.
-
-`WRITE_LOCK` is a plain thread lock. It is enough because the server runs one
-uvicorn worker; two workers would need a database lock instead.
+Tables: `System`, `Body`, `Material`, `Density`, `Amount`, `Commander`,
+`ImportState`, `Deposit` (one row per deposit), `UploadToken`, `Setting`.
 
 
-## Entry checks
+## deposits_server
 
-`clean_entry` turns one posted bookmark into the dict `store` uses, or into a
-reason it was skipped. A bad entry skips only itself: the rest of the batch is
-stored and the plugin does not resend the bad one until it changes. Checks:
-names (`_name`: 1..64 characters, no control characters), material in
-`MATERIALS`, lat/lon ranges, integers (`_integer`), dates between the game's
-release and 24 h ahead. `planet_radius` and `system_address` out of range are
-dropped (stored as None) instead of refusing the entry, because they are
-optional. Unknown fields are ignored; that is how a newer plugin (for example
-`body_id` from 8.1.1) keeps working with this server.
-
-`KEEP` marks a field the upload did not send (`terrain` from plugins before
-8.1.0): the stored value stays, which is different from sending None.
-
-
-## Storing
-
-`_write_batch` re-reads the commander inside the lock (disabled since the key
-check: 401), counts the commander's fresh new deposits of the last 24 h
-(`_new_today`), then hands every entry to `_store_entries`. If the batch would
-cross `NEW_PER_DAY`, the whole batch is rolled back with 429. Any other error
-rolls back the batch with 500: a batch is stored whole or not at all.
-
-`store` writes one entry:
-
-- `deposits_util.find_deposit` looks for the same deposit (see
-  [Matching](#matching)). None: a new row, the uploader becomes the spotter.
-- Admin-deleted rows stay deleted: a resend returns `'same'` and changes nothing.
-- `by_spotter`: only the spotter's uploads change system, location number,
-  rigs, density, marked time and terrain. The position never moves after the
-  first upload, so two of the spotter's own bookmarks within 100 m cannot pull
-  it back and forth.
-- Anyone sets the amount and fills a missing `planet_radius` or
-  `system_address`.
-- `_apply_depleted` sets or clears the Depleted mark. A mark from anyone is
-  taken unless the deposit was mined again later; `mined_again_at` newer than
-  the mark takes it off (the plugin sends that when a ton is mined 14+ days
-  after the mark).
-- `_state` before and after decides the answer: unchanged is `'same'` and keeps
-  its `rev`; new or changed gets `next_rev`.
+| Function | What it does |
+|---|---|
+| `submit(data)` | POST /submit: check, authenticate, rate limit, store, answer counts + token + rev or download page |
+| `health()` | GET /health: `{"status": "ok"}`, no key |
+| `limit_body` | middleware: 411 without Content-Length, 413 over `MAX_BODY`, before the body is read |
+| `_check_request(data)` | the request's own fields: `access_key`, `deposits`, `after`, `features`; 401 / 400 / 413 |
+| `_over_rate(commander_id)` | True after `RATE_PER_MIN` requests in 60 s |
+| `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
+| `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |
+| `_store_entries(...)` | `clean_entry` + `store` for each entry; returns the number of fresh new ones |
+| `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on) |
+| `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
+| `_apply_depleted(...)` | set or clear the Depleted mark from one upload |
+| `_state(deposit)` | the values whose change raises `rev` |
+| `changes(session, after, deleted)` | download page: rows with `rev > after`, at most `PAGE` |
+| `_download_entry(deposit)` | one deposit as the download sends it |
+| `_number(value)` | int or finite float, not bool |
+| `_integer(value, top)` | int in 0..top, not bool |
+| `_name(value)` | 1..64 characters, no control characters, not `.` or `..` |
+| `_time(value)` | ISO 8601 text -> naive UTC datetime |
+| `_utc(moment)` | datetime -> naive UTC |
+| `_iso(moment)` | naive UTC datetime -> ISO text with `Z` |
+| `_name_of(row)` | `row.name` or None |
+| `_backups()` | thread: `backup()` at start and every `BACKUP_HOURS` |
+| `_update_check()` | thread: release check every `UPDATE_CHECK_DAYS` |
+| `_lifespan(app)` | uvicorn start/stop: `server.pid`, threads, admin UI |
 
 
-## Matching
+## deposits_util
 
-`find_deposit` loads every row of the same body and material and keeps the
-nearest one within `MATCH_DISTANCE_M` (100 m, the plugin's bookmark radius).
-`_metres_to` measures one row: great-circle distance over the upload's
-`planet_radius`, else the row's. With no radius on either side it can only
-compare coordinates, rounded to `MATCH_DECIMALS` (4 decimals). A row with another known `system_address` never matches: two
-systems can share a name. A live row always wins over an admin-deleted one.
-
-
-## Download
-
-Every stored change sets the row's `rev` to the highest `rev` + 1
-(`next_rev`, under `WRITE_LOCK`, so two writers never share a number). A plugin
-asks with `"after": <its last rev>`; `changes` returns up to `PAGE` rows with a
-higher `rev`, oldest change first, and `more` when there are further pages.
-`_download_entry` builds one entry. Deleted rows count for the page and the
-`rev` but are only listed when the request has `"features": ["deleted"]`, so
-older plugins never see them. An `after` above the highest `rev` means the db
-was replaced (restore): the download starts again from 0.
-
-
-## Keys and tokens
-
-The access key (64 hex, `add_commander`) is the commander's registration. The
-first upload with it gets an upload token (`issue_token`, `TOKEN_DAYS`), which
-the plugin sends from then on, so the access key travels over the network once
-per six weeks instead of every 30 minutes. One token row per commander; a new
-one replaces the old. Tokens are signed (`sign_token`, HMAC with a secret kept
-in the `setting` table) so a later admin login can trust name and role inside
-them; uploads look the token up in its row and ignore the signature.
-Access keys from older servers (32 hex) keep working: the column length is not
-enforced by SQLite and `authenticate` compares the whole string.
+| Function | What it does |
+|---|---|
+| `authenticate(session, key, now)` | commander for an upload token or access key, or None |
+| `issue_token(session, commander, now)` | new upload token, valid `TOKEN_DAYS`; replaces the old one |
+| `sign_token(session, name, role, expires)` | token text: payload + HMAC signature |
+| `read_token(session, token, now)` | payload of a valid, unexpired token, or None |
+| `_secret(session)` | HMAC key from the `setting` table, made on first use |
+| `_signature(session, payload)` | base64url HMAC-SHA256 of the payload |
+| `_b64(data)` | base64url without padding |
+| `add_commander(session, name, ...)` | new commander with a 64-hex key; a deleted one comes back with a new key |
+| `delete_commander(session, commander, now)` | key replaced, tokens removed, hidden; deposits keep the name |
+| `on_trial(commander, now)` | True while the commander may upload but not download |
+| `trial_end(until)` | text: `when you allow it` / `from <date> UTC` |
+| `find_deposit(session, body, material, ...)` | the stored deposit within 100 m on the same body and material, or None |
+| `_metres_to(row, ...)` | distance to one stored row when it can match, else None |
+| `surface_distance(...)` | great-circle distance in m |
+| `same_spot(...)` | within 100 m; without a radius the same lat/lon to 4 decimals |
+| `get_or_add(session, model, name)` | row by name, added when missing |
+| `lookup(session, model, name)` | row by name or None, cached for the session |
+| `top_rev(session)` | highest `rev`, 0 for none |
+| `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
+| `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep` |
 
 
-## Admin page
+## deposits_admin
 
-`deposits_admin.start` runs a second uvicorn server in a thread, only on
-loopback or LAN addresses, only with `ADMIN_PASSWORD` (12+ characters). Every
-request passes `guard`: Basic auth with the password, a lock after 10 wrong
-passwords in 10 minutes per client address (`_locked`), and POSTs only from
-this page (`_same_origin`, so another site cannot submit a form with the
-browser's saved password). Pages are plain HTML strings built by `_page`;
-deletes are soft (`_delete` sets `deleted_time` and a new `rev`) so plugins
-learn about them through the download.
+| Function | What it does |
+|---|---|
+| `start()` | admin UI thread; off when the password is short, the host not local, or the port taken |
+| `guard` | middleware: password, 10 wrong ones in 10 min locks the client, same-origin POSTs, security headers |
+| `home()` | GET /: status cards, commanders, backups |
+| `find(q, commander)` | GET /deposits: search, grouped by system |
+| `add_commander(name, trial)` | POST /commanders: add, show the key once |
+| `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
+| `set_role(id, role)` | POST /commanders/{id}/role |
+| `end_trial(id)` | POST /commanders/{id}/trial: allow the download now |
+| `delete_commander(id, confirm)` | POST /commanders/{id}/delete: needs the name typed |
+| `delete_one(id, back)` | POST /deposits/{id}/delete |
+| `delete_all(id, confirm)` | POST /commanders/{id}/delete-deposits: every deposit that commander spotted |
+| `backup_now()` | POST /backup |
+| `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
+| `_home_counts(session)` | numbers for the control room |
+| `_commander_card(c, spotted, now)` | one commander card |
+| `_release_line()` | banner text of the release check |
+| `_find_statement(q, commander)` | the search query of /deposits |
+| `_system_block(name, deposits, back, open_all)` | one folded system on /deposits |
+| `_deposit_row(d, back)` | one table row on /deposits |
+| `_trial_until(trial)` | form value -> `trial_until` |
+| `_live_commander(session, id)` | commander not deleted, else 404 |
+| `_page(title, body, here)` | whole HTML page with side bar |
+| `_confirm(action, summary, name, button)` | folded delete form, name typed to confirm |
+| `_back(to)` | 303 redirect |
+| `_text(message, status)` | plain text answer with the security headers |
+| `_password_ok(header)` | Basic auth header carries `ADMIN_PASSWORD` |
+| `_locked(client, failed)` | True after 10 wrong passwords in 10 min |
+| `_same_origin(request)` | POST sent from this admin page |
+| `_local(host)` | loopback or LAN address |
+| `_e(value)` | HTML-escaped text |
+| `_when(moment)` | `YYYY-MM-DD HH:MM UTC` |
+| `_plural(count, word)` | `1 deposit`, `2 deposits` |
+| `_now()` | naive UTC now |
+| `_name_ok(name)` | commander name allowed |
+| `_backups()` | backup files, newest first |
 
 
-## Commands
+## deposits_cli
 
-`deposits_cli.py` works on the db file directly; stop the server for `import`
-(it checks `/health` and refuses while one answers, because two writers would
-number `rev` twice). `upgrade` adds the columns in `ADDED_COLUMNS`, merges
-duplicate rows of the example before 8.0.0 (`_clusters` groups rows of one
-deposit, `_merge` keeps the spotter's values) and numbers rows without a `rev`.
-`import` sends a JSON list through `clean_entry` and `store`, the same path as
-an upload.
+| Function | What it does |
+|---|---|
+| `main(argv)` | parse the command and run it |
+| `init(force)` | create the tables; refuses an existing db without `--force` |
+| `upgrade()` | backup, add missing columns, merge duplicate rows, number rows without `rev` |
+| `add(name, role)` | new commander, prints the key |
+| `list_commanders()` | one line per commander |
+| `disable(name)` | key refused from now on |
+| `import_file(path, check)` | JSON list through `clean_entry` + `store`, one transaction; refuses while the server runs |
+| `_merge_duplicates(session, rows)` | merge rows that are one deposit; returns rows removed |
+| `_clusters(group)` | rows of one body + material -> lists of rows that are one deposit |
+| `_same_deposit(row, head)` | row is the deposit of the cluster head |
+| `_merge(rows)` | keep the first row with the spotter's values |
+| `_commander_line(commander, now)` | one line of `list` |
+| `_read_entries(path)` | JSON list from the import file |
+| `_server_up()` | a server answers `/health` |
+| `_parser()` | argparse commands |
+| `_require_db(hint)` | exit when the db file is missing |
 
 
-## Update
+## deposits_update
 
-`deposits_update.py check` asks GitHub for the newest release tag.
-`apply` downloads it, stops the server only when `/health` answers on the pid
-in `server.pid` (a stale pid could name another process), backs up the db,
-copies the files over this folder (`_target` skips `.env`, the db, backups and
-anything that would land outside the folder), runs the install script and
-starts the server again.
-
-
-## Backups
-
-`deposits_util.backup` copies the db with SQLite's backup API, which gives a
-consistent copy while the server writes. The server calls it at start and every
-`BACKUP_HOURS`; `BACKUPS_KEPT` copies stay in `backups/`. They hold every
-access key: owner-only on Linux.
+| Function | What it does |
+|---|---|
+| `main(argv)` | `check`: newest release; `apply`: download, stop, install, start |
+| `latest()` | newest release tag on GitHub, or None |
+| `newer(tag)` | tag is after `VERSION` |
+| `_numbers(tag)` | `v1.2.3` -> (1, 2, 3) |
+| `_download(tag)` | release zip |
+| `_stop()` | stop the server from `server.pid`, only while `/health` answers |
+| `_alive(pid)` | process runs |
+| `_alive_windows(pid)` | same on Windows: OpenProcess + GetExitCodeProcess |
+| `_answers()` | server answers `/health` |
+| `_install(tag, archive, state)` | backup, copy, install script, start again |
+| `_copy(archive)` | copy the release files over this folder |
+| `_target(root, name)` | where one zip entry goes, or None for `.env`, db, backups, paths outside |
+| `_start()` | `run_server.sh` / `.bat` in the background |

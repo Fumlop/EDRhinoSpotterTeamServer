@@ -111,7 +111,7 @@ def _merge_duplicates(session, rows):
 
 
 def upgrade():
-    """Details: docs/code.md#commands"""
+    """Details: docs/code.md#deposits_cli"""
     db = deposits_orm.DB_FILEPATH
     if not os.path.exists(db):
         sys.exit(f'{db} not found. Use "init" for a new db.')
@@ -237,7 +237,7 @@ def import_file(path, check=False):
     the upload's checks and 100 m matching (deposits_server.clean_entry, store); one transaction.
     Missing commanders are added and their keys printed.
     `check`: counts only, rolled back, no backup.
-    Details: docs/code.md#commands
+    Details: docs/code.md#deposits_cli
     """
     # A name the console cannot show must not lose the keys after commit.
     sys.stdout.reconfigure(errors='replace')

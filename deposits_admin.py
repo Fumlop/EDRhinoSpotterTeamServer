@@ -183,7 +183,7 @@ def start():
     """Admin UI in a daemon thread. Off, with an ERROR line, when ADMIN_PASSWORD is under
     12 characters, ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
     the upload server runs on.
-    Details: docs/code.md#admin-page
+    Details: docs/code.md#deposits_admin
     """
     if not PASSWORD:
         logger.info('admin UI off: ADMIN_PASSWORD not set in .env')
@@ -268,7 +268,7 @@ def _text(message, status, headers=HEADERS):
 @app.middleware('http')
 async def guard(request, call_next):
     """Password, guess limit, same-origin POSTs, security headers on every answer.
-    Details: docs/code.md#admin-page
+    Details: docs/code.md#deposits_admin
     """
     client = request.client.host if request.client else '?'
     if _locked(client):

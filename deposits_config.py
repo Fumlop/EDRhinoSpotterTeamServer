@@ -36,7 +36,7 @@ def get(name, default):
     """`name` from the environment or .env as the type of `default` (int, float, str);
     `default` when unset or empty.
     Raises SystemExit naming the key on a value of the wrong type or below 1 for numbers.
-    Details: docs/code.md#settings
+    Details: docs/code.md#deposits_config
     """
     raw = os.environ.get(name) or _FILE.get(name)
     if not raw:

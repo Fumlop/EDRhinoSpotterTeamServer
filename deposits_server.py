@@ -214,7 +214,7 @@ def _time(value):
 
 def clean_entry(entry):
     """One posted bookmark -> (fields dict, '') or (None, reason). Unknown keys are ignored.
-    Details: docs/code.md#entry-checks
+    Details: docs/code.md#deposits_server
     """
     if not isinstance(entry, dict):
         return None, 'not an object'
@@ -351,7 +351,7 @@ def changes(session, after, deleted=False):
     `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev;
     listed with "deleted": true only when `deleted` (the request's "features" has "deleted"),
     else left out.
-    Details: docs/code.md#download
+    Details: docs/code.md#deposits_server
     """
     top = deposits_util.top_rev(session)
     if after > top:
@@ -382,7 +382,7 @@ def store(session, commander, fields, now):
     planet_radius. Anyone: amount, a depleted mark (depleted_by = the sender), a missing
     planet_radius or system_address. depleted is cleared only by `mined_again_at` newer than
     the mark; a depleted mark not newer than `mined_again_time` is ignored.
-    Details: docs/code.md#storing
+    Details: docs/code.md#deposits_server
     """
     body = deposits_util.get_or_add(session, deposits_orm.Body, fields['body'])
     material = deposits_util.get_or_add(session, deposits_orm.Material, fields['material'])
@@ -590,7 +590,7 @@ def _write_batch(commander_id, deposits, token, counts, now):
     """Store a batch under WRITE_LOCK, adding to `counts`; issue an upload token when the
     access key was sent (`token` None). Returns (commander, issued token or None).
     Raises HTTPException 401 (key disabled since the check), 429 (daily limit), 500.
-    Details: docs/code.md#storing
+    Details: docs/code.md#deposits_server
     """
     with WRITE_LOCK, deposits_orm.SessionFactory() as session:
         # Removed or disabled since the key check.
@@ -627,7 +627,7 @@ def submit(data: dict):
     """Store a batch, answer counts, a new upload token when the access key was sent,
     and "rev" or with "after" a download page.
     Contract: EDRhinoSpotter docs/UPLOAD.md, README.md.
-    Details: docs/code.md#submit
+    Details: docs/code.md#deposits_server
     """
     access_key, deposits, after, with_deleted = _check_request(data)
 
