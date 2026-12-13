@@ -3,7 +3,8 @@
 Harness: `e2e/requests_e2e.py`, run with this repo's `.venv` Python against a server that runs
 (`run_server.bat` / `run_server.sh`): upload port from `PORT`, admin port from `ADMIN_PORT`,
 password from `ADMIN_PASSWORD` in `.env`. No plugin: each step is the JSON a plugin sends, written
-by hand. The data stays in the server's db for a look in the admin UI; names carry the run time
+by hand. Run it against a local dev server only, never a team's live one: the data stays in that
+server's db for a look in the admin UI (no temp db, by design); names carry the run time
 (`E2E Req <HHMMSS> ...`), so runs do not collide.
 Output: `e2e/out/requests-<timestamp>/report.txt`, one line per request with the answer.
 

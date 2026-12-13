@@ -1227,8 +1227,10 @@ def main():
           and server_row("E2E Dan 1")[1] == "flat", str(server_row("E2E Dan 1")))
     set_bookmark(t1["id"], rigs=9, note="mine", density="Low")
     _, tail = dan_round()
-    check("27 rigs, note, density edited on a team bookmark: not uploaded (team checksum: marks only)",
-          "Uploading" not in tail, tail[-200:])
+    with sqlite3.connect(first_db) as conn:
+        rigs_t1 = conn.execute("SELECT d.rigs FROM deposit d JOIN body b ON b.id = d.body_id WHERE b.name = 'E2E T1'").fetchone()
+    check("27 rigs, note, density edited on a team bookmark: not uploaded (team checksum: marks only), server rigs 3",
+          "Uploading" not in tail and rigs_t1 == (3,), f"{rigs_t1}, {tail[-120:]!r}")
     set_bookmark(t1["id"], depleted_at="2026-12-13T12:00:00+00:00")
     status, tail = dan_round()
     check("27 Dan marks the team bookmark T1 depleted: uploaded, server depleted_by Dan",
@@ -1271,10 +1273,15 @@ def main():
     data = json.loads(upload.UPLOAD_DATA_FILEPATH.read_text(encoding="utf-8"))
     data["version"] = 1
     upload.UPLOAD_DATA_FILEPATH.write_text(json.dumps(data), encoding="utf-8")
-    dan_round()
+    _, first = dan_round()
     data = json.loads(upload.UPLOAD_DATA_FILEPATH.read_text(encoding="utf-8"))
+    _, second = dan_round()
     check("27 upload_data.json from 8.0.0 (version 1): downloads from rev 0 once (server id filled again), saved as 2",
-          dan("E2E T1")["server_id"] == t1["server_id"] and data["version"] == 2, str(dan("E2E T1")["server_id"]))
+          dan("E2E T1")["server_id"] == t1["server_id"] and data["version"] == 2 and "Download:" in first
+          and "Download:" not in second, f"{dan('E2E T1')['server_id']}, second round {second.count('Download:')} downloads")
+    team.hide(999999)
+    plugin_upload(url26 + "?other", key_dan, fresh=False, timeout=8)
+    check("27 Server URL changed: hide list emptied (server ids are per server)", not team.hidden(), str(team.hidden()))
     database.PATH, upload.UPLOAD_DATA_FILEPATH = saved_paths
 
     guesses = [requests.get(admin + "/", auth=("admin", f"guess-{i:04d}-xxxx"), timeout=5).status_code for i in range(9)]

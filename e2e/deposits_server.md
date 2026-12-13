@@ -1,4 +1,4 @@
-# E2E: team server 1.1.0 (github.com/Fumlop/EDRhinoSpotterTeamServer), plugin 8.0.0
+# E2E: team server 1.2.0 (github.com/Fumlop/EDRhinoSpotterTeamServer), plugin 8.1.0
 
 Harness: `e2e/deposits_server_e2e.py` in this repo, run with the plugin's Python.
 Server side: this repo with its venv (`.venv`, `pip install -r requirements.txt`), real `uvicorn`
@@ -193,3 +193,19 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     answering, escaping, add / disable / role / delete / backup, signed token,
     a live deposit winning over a nearer deleted one, admin deletes racing
     uploads for distinct revs.
+27. Plugin 8.1.0 on Dan's PC (own db, own upload_data.json) against server 1.2.0
+    (the check-26 server, Cara uploads by request). Ways it can fail, each checked:
+    - downloaded bookmark without `team`, `server_id`, the spotter's terrain or
+      commander = spotter; own bookmark marked team or uploaded without terrain;
+    - rigs / note / density edited on a team bookmark uploaded (log has no
+      "Uploading" and the server row keeps rigs 3);
+    - a Depleted mark set on a team bookmark not uploaded, or depleted_by not Dan;
+    - a teammate's mark without depleted_by on Dan's copy;
+    - the spotter's terrain change not following on the team copy;
+    - admin delete: Dan's copy gone, or not flagged, or Remove taking more than it;
+    - a locally deleted team bookmark downloaded again (hide list), or Reload not
+      bringing it back;
+    - Server URL changed: the hide list kept (server ids are per server);
+    - upload_data.json version 1: no download from rev 0, or one every round.
+    Not covered here: the window (plugin `rs_e2etest/team_e2e.py`), commander
+    delete and revive (`e2e/requests_e2e.py` 22-24).
