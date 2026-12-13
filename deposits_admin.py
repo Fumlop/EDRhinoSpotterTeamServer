@@ -37,7 +37,7 @@ PORT = deposits_config.get('ADMIN_PORT', 9001)
 MIN_PASSWORD = 12               # characters
 FAILS_ALLOWED = 10              # wrong passwords per client address within FAIL_WINDOW_S; then 429
 FAIL_WINDOW_S = 600
-LIST_MAX = 200                  # deposits per search page
+LIST_MAX = 2000                 # deposits on the Deposits page, newest uploads first; then grouped by system
 MAX_NAME = 64                   # as deposits_server.MAX_NAME
 
 logger = logging.getLogger('deposits_server')
@@ -54,6 +54,7 @@ body { font: 14px/1.4 system-ui, "Segoe UI", sans-serif; margin: 24px; max-width
 h1 { font-size: 18px; } h2 { font-size: 15px; margin-top: 24px; }
 table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
 th { background: var(--head); } .dim { color: var(--dim); } .bad { color: var(--bad); font-weight: 600; }
+details { margin: 4px 0; } summary { cursor: pointer; padding: 4px 0; } details table { margin: 4px 0 12px; }
 form.inline { display: inline; } code { font: 13px Consolas, monospace; } nav a { margin-right: 16px; }
 """
 
@@ -298,15 +299,29 @@ def find(q: str = '', commander: str = ''):
         rows = session.scalars(query.options(*load).order_by(Deposit.uploaded_time.desc()).limit(LIST_MAX)).all()
         owner = deposits_util.lookup(session, deposits_orm.Commander, commander) if commander else None
     back = '/deposits?' + urllib.parse.urlencode({'q': q, 'commander': commander})
-    lines = ''.join(
-        f'<tr{" class=dim" if d.deleted_time else ""}><td>{_e(d.system.name if d.system else "")}</td>'
-        f'<td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td><td>{_e(d.location)}</td>'
-        f'<td>{_e(d.commander.name if d.commander else "")}</td><td>{_e(_when(d.uploaded_time))}</td>'
-        f'<td>{"depleted" if d.depleted else ""}</td><td>'
-        + (f'deleted {_e(_when(d.deleted_time))}' if d.deleted_time else
-           f'<form class="inline" method="post" action="/deposits/{d.id}/delete">'
-           f'<input type="hidden" name="back" value="{_e(back)}"><button>Delete</button></form>')
-        + '</td></tr>' for d in rows)
+    systems = {}
+    for d in rows:
+        systems.setdefault(d.system.name if d.system else '(no system)', []).append(d)
+
+    def line(d):
+        return (f'<tr{" class=dim" if d.deleted_time else ""}><td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td>'
+                f'<td>{_e(d.location)}</td><td>{_e(d.commander.name if d.commander else "")}</td>'
+                f'<td>{_e(_when(d.uploaded_time))}</td><td>{"depleted" if d.depleted else ""}</td><td>'
+                + (f'deleted {_e(_when(d.deleted_time))}' if d.deleted_time else
+                   f'<form class="inline" method="post" action="/deposits/{d.id}/delete">'
+                   f'<input type="hidden" name="back" value="{_e(back)}"><button>Delete</button></form>')
+                + '</td></tr>')
+
+    def system_block(name, deposits):
+        deposits.sort(key=lambda d: (d.body.name, d.location or 0, d.material.name))
+        gone = sum(1 for d in deposits if d.deleted_time)
+        return (f'<details{" open" if q or commander else ""}><summary><b>{_e(name)}</b> &middot; '
+                f'{len(deposits) - gone} deposit{"s" if len(deposits) - gone != 1 else ""}'
+                + (f' <span class="dim">({gone} deleted)</span>' if gone else '') + '</summary>'
+                '<table><tr><th>Body</th><th>Material</th><th>Loc</th><th>Spotted by</th><th>Uploaded</th><th></th><th></th></tr>'
+                + ''.join(line(d) for d in deposits) + '</table></details>')
+    lines = ''.join(system_block(name, systems[name]) for name in sorted(systems, key=str.lower))
+    capped = f'<p class="bad">Only the newest {LIST_MAX} shown: narrow the search.</p>' if len(rows) == LIST_MAX else ''
     bulk = ''
     if owner is not None:
         bulk = (f'<form method="post" action="/commanders/{owner.id}/delete-deposits"><p>Delete every deposit '
@@ -315,10 +330,9 @@ def find(q: str = '', commander: str = ''):
     return _page('Deposits', f"""
 <form method="get" action="/deposits"><p>System, body or material: <input name="q" value="{_e(q)}">
 Spotted by: <input name="commander" value="{_e(commander)}"> <button>Find</button></p></form>
-<p class="dim">Newest {LIST_MAX} uploads. A deleted deposit leaves the team download and a resend does not bring it back;
-teammates who have it keep it. Undo: restore a backup.</p>{bulk}
-<table><tr><th>System</th><th>Body</th><th>Material</th><th>Loc</th><th>Spotted by</th><th>Uploaded</th>
-<th></th><th></th></tr>{lines}</table>""")
+<p class="dim">{len(systems)} systems, {len(rows)} deposits. Click a system to unfold it; a search opens them all.
+A deleted deposit leaves the team download and a resend does not bring it back; teammates who have it keep it.
+Undo: restore a backup.</p>{capped}{bulk}{lines}""")
 
 
 @app.post('/deposits/{deposit_id}/delete')

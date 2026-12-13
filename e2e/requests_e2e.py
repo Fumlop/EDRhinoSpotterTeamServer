@@ -116,14 +116,16 @@ def main():
           and answer.get("new") == 0, {k: answer.get(k) for k in ("new", "changed")})
 
     status, page = submit(keys["Charlie"], [], after=0)
-    mine = {d["body"]: d for d in page.get("deposits", []) if d["body"].startswith(f"E2E Req {RUN}")}
+    every = list(page.get("deposits", []))
+    while page.get("more"):                             # 200 per page: this run's deposits are on the last ones
+        _, page = submit(keys["Charlie"], [], after=page["rev"])
+        every += page.get("deposits", [])
+    mine = {d["body"]: d for d in every if d["body"].startswith(f"E2E Req {RUN}")}
     a = mine.get(f"E2E Req {RUN} A", {})
     check("5 Charlie downloads: 3 deposits, spotted by Alpha, A keeps Alpha's position/rigs/density, Bravo's amount",
           len(mine) == 3 and a.get("spotted_by") == names["Alpha"] and a.get("latitude") == 10.0 and a.get("rigs") == 3
           and a.get("density") == "Medium" and a.get("amount") == "Low",
           {k: a.get(k) for k in ("spotted_by", "latitude", "rigs", "density", "amount")})
-    while page.get("more"):
-        _, page = submit(keys["Charlie"], [], after=page["rev"])
     top = page.get("rev")
 
     status, answer = submit(keys["Bravo"], [deposit("A", 10.0003, 20.0, depleted=True, depleted_at="2026-12-13T11:00:00Z")])

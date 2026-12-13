@@ -22,7 +22,7 @@ VERSION = '1.1.0'
 found = None                # newest release tag of the server's last check (deposits_server._update_check)
 RELEASES = os.environ.get('TEAMSERVER_RELEASES') or 'https://github.com/Fumlop/EDRhinoSpotterTeamServer'
 HERE = os.path.dirname(os.path.abspath(__file__))
-PID_FILE = os.path.join(HERE, 'server.pid')
+PID_FILE = os.environ.get('PID_FILE') or os.path.join(HERE, 'server.pid')       # PID_FILE: tests, a second server
 KEEP = ('.env', '.venv', 'backups', 'server.pid', 'server.log', '.git')
 TIMEOUT_S = 20
 

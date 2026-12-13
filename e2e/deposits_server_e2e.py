@@ -216,6 +216,10 @@ def entry(body, lat, lon, **over):
 def main():
     env = dict(os.environ)
     env["TEAMSERVER_RELEASES"] = "http://127.0.0.1:9"       # release check: no call to GitHub from a test run
+    no_env = os.path.join(OUT, "empty.env")                  # the repo's own .env (a local server's) is never read
+    open(no_env, "w").close()
+    env["DEPOSITS_ENV"] = no_env
+    env["PID_FILE"] = os.path.join(OUT, "server.pid")       # nor its server.pid written
     if not os.path.exists(VPY):
         check("0 .venv with requirements.txt in this repo (premise)", False, VPY)
         return
@@ -842,7 +846,7 @@ def main():
         f.write(f"PORT={port}\nDEPOSITS_DB={upd_db}\n")
     env_before = open(os.path.join(upd, ".env"), encoding="utf-8").read()
     upy = os.path.join(upd, ".venv", "Scripts", "python.exe")
-    upd_env = {**{k: v for k, v in env.items() if k != "DEPOSITS_DB"},
+    upd_env = {**{k: v for k, v in env.items() if k not in ("DEPOSITS_DB", "DEPOSITS_ENV", "PID_FILE")},
                "TEAMSERVER_RELEASES": f"http://127.0.0.1:{releases.server_port}"}
     subprocess.run([upy, "deposits_cli.py", "init"], cwd=upd, env=upd_env, capture_output=True)
     subprocess.run([upy, "deposits_cli.py", "add", "Upd"], cwd=upd, env=upd_env, capture_output=True)
