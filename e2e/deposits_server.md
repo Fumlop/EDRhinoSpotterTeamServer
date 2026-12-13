@@ -1,4 +1,4 @@
-# E2E: team server 1.2.0 (github.com/Fumlop/EDRhinoSpotterTeamServer), plugin 8.1.0
+# E2E: team server 1.3.0 (github.com/Fumlop/EDRhinoSpotterTeamServer), plugin 8.1.0
 
 Harness: `e2e/deposits_server_e2e.py` in this repo, run with the plugin's Python.
 Server side: this repo with its venv (`.venv`, `pip install -r requirements.txt`), real `uvicorn`
@@ -209,3 +209,11 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     - upload_data.json version 1: no download from rev 0, or one every round.
     Not covered here: the window (plugin `rs_e2etest/team_e2e.py`), commander
     delete and revive (`e2e/requests_e2e.py` 22-24).
+28. Plugin 8.1.0 on Gus's PC, Gus added in the admin UI on trial "when I allow it"
+    (server 1.3.0). Ways it can fail, each checked:
+    - the trial commander's own bookmark not uploaded;
+    - team bookmarks downloaded during the trial, or a download request sent;
+    - Allow download now: the next EDMC start (new UploadCore) not downloading,
+      or the team copy without `team` / the server id.
+    Not covered here: the trial date passing (`e2e/requests_e2e.py` 28, planted
+    date), the rendered page (`e2e/requests_e2e.py` 29: `admin-*.png` in its out folder).

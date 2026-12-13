@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Admin UI redesigned (dark "control room"): side bar (Control room, Commanders, Deposits, Backups), status cards, one card per commander, systems as folding lines with their materials, delete confirmations behind "Delete...". Still server-rendered, no script, no fonts or files from outside (CSP unchanged); works at phone width.
+- Trial, upload only: when adding a commander, "Team download" now, after 3 / 7 / 14 / 30 / 90 days, or when I allow it. During the trial their uploads are stored and go to the team; answers carry no `rev`, so RhinoSpotter 8.0.0+ asks for no download. The date passing or "Allow download now" ends it; the plugin then downloads from rev 0 by itself. `commander.trial_until` (`upgrade` adds it); `deposits_cli.py list` shows the trial end.
+- README rewritten: quick start, the admin page with pictures (`docs/`), reference below. `e2e/make_docs_images.py` remakes the pictures from a scratch server.
+- E2E: `e2e/requests_e2e.py` 32/32 (trial 25-28, rendered pages 29); `e2e/deposits_server_e2e.py` 155/155 (check 28: plugin 8.1.0 on trial, downloads after Allow at its next start).
+
 ## 1.2.0
 
 - Terrain (`flat` / `hills`) stored from the spotter's upload, sent in the download; a teammate's is ignored; an upload without it (plugin before 8.1.0) keeps the stored one; another value is stored as none. #2
