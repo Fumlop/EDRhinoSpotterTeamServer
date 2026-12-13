@@ -54,8 +54,8 @@ not a number where one is needed stops the start with a message naming the key.
 
 ## Admin UI
 
-A web page for the admin: add commanders (shows the key once), disable or
-enable them, role user or admin (no difference for uploads yet; for a later admin login), server status (deposits, newest upload, database size, last backup,
+A web page for the admin: add commanders (shows the key once), disable,
+enable or delete them, role user or admin (no difference for uploads yet; for a later admin login), server status (deposits, newest upload, database size, last backup,
 a newer release), back up now, find deposits by system, body, material or
 commander and delete them.
 
@@ -65,8 +65,10 @@ commander and delete them.
 - Password: `ADMIN_PASSWORD` in `.env` (any user name). `install` sets one in a new `.env`;
   without one the admin UI is off. 10 wrong passwords lock that address for 10 minutes.
 - Plain http, not https: never forward the admin port through the https proxy or your router.
-- Delete: the deposit leaves the team download and a resend does not bring it back.
-  Teammates who already have it keep it. Undo: restore a backup.
+- Delete a deposit: it leaves the team download and a resend does not bring it back.
+  Plugins from 8.1.0 flag their copy "deleted on server"; older ones keep it. Undo: restore a backup.
+- Delete a commander (type the name): the key and upload tokens stop working, the commander leaves
+  the list. Their deposits stay, with their name. Adding the name again gives a new key.
 
 ## Admin commands
 
@@ -140,8 +142,9 @@ then copy `backups\` to another drive or a cloud folder.
   `system_address` and they differ, it is another deposit (same-named system).
   A missing `system_address` is filled by the first upload that has one.
 - The first commander to upload a deposit is its spotter. Only the spotter's
-  uploads change rigs, density and location number; the position never moves.
-- Any commander can set the amount and mark a deposit depleted. Any commander
+  uploads change rigs, density, terrain (`flat` / `hills`) and location number; the position never
+  moves. An upload without `terrain` (plugin before 8.1.0) keeps the stored one.
+- Any commander can set the amount and mark a deposit depleted; the server keeps who did (`depleted_by`). Any commander
   who mines it again clears the mark: the plugin sends `mined_again_at` (first
   ton 14 days or more after the Depleted mark) and the server takes the mark
   off when that is newer than it. An older Depleted mark sent again is ignored.
@@ -166,13 +169,17 @@ with `"after": <their last rev>` and get the changed deposits, 200 per
 answer, gzip-compressed. Nothing changed: one small request per commander
 per 30 min. Teammates' deposits show in the plugin with the spotter's name.
 
+Each entry carries `id` (the server's row id), `spotted_by`, `terrain`, and `depleted_by` while
+the Depleted mark is on. A request with `"features": ["deleted"]` (plugin 8.1.0) also gets
+deleted deposits, with `"deleted": true`; without it they are left out.
+
 Browse the data with [DB Browser for SQLite](https://sqlitebrowser.org/).
 
 ## Endpoints
 
 | | |
 |---|---|
-| `POST /submit` | `{"access_key": "<key or upload token>", "deposits": [...]}` from the plugin. 200: `{"status": "ok", "new", "changed", "same", "skipped", "rev"}`, plus `upload_token` and `expires` when a new token is due. With `"after": <rev>`: `rev`, `more`, `deposits` (changed after that rev, 200 at most). 400 also for `after` not an integer >= 0. 401: key or token missing, unknown, expired or disabled. 400: no `deposits` list. 413, 429: limits above. |
+| `POST /submit` | `{"access_key": "<key or upload token>", "deposits": [...]}` from the plugin. 200: `{"status": "ok", "new", "changed", "same", "skipped", "rev"}`, plus `upload_token` and `expires` when a new token is due. With `"after": <rev>`: `rev`, `more`, `deposits` (changed after that rev, 200 at most; `"features": ["deleted"]` adds deleted ones). 400 also for `after` not an integer >= 0. 401: key or token missing, unknown, expired or disabled. 400: no `deposits` list. 413, 429: limits above. |
 | `GET /health` | `{"status": "ok"}`, no key needed |
 
 What the plugin sends: [docs/UPLOAD.md](https://github.com/Fumlop/EDRhinoSpotter/blob/main/docs/UPLOAD.md) in the

@@ -194,7 +194,9 @@ def home():
         newest = session.scalar(sa.select(sa.func.max(Deposit.uploaded_time)))
         spotted = dict(session.execute(sa.select(Deposit.commander_id, sa.func.count(Deposit.id))
                                        .where(Deposit.deleted_time.is_(None)).group_by(Deposit.commander_id)).all())
-        commanders = session.scalars(sa.select(Commander).order_by(Commander.name)).all()
+        commanders = session.scalars(sa.select(Commander).where(Commander.deleted_time.is_(None))
+                                     .order_by(Commander.name)).all()
+        gone = session.scalar(sa.select(sa.func.count(Commander.id)).where(Commander.deleted_time.is_not(None)))
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
     copies = _backups()
     if deposits_update.found and deposits_update.newer(deposits_update.found):
@@ -210,7 +212,10 @@ def home():
         f'<button>{"Disable" if c.active else "Enable"}</button></form> '
         f'<form class="inline" method="post" action="/commanders/{c.id}/role">'
         f'<input type="hidden" name="role" value="{"user" if c.role == "admin" else "admin"}">'
-        f'<button>{"Make user" if c.role == "admin" else "Make admin"}</button></form></td></tr>' for c in commanders)
+        f'<button>{"Make user" if c.role == "admin" else "Make admin"}</button></form> '
+        f'<form class="inline" method="post" action="/commanders/{c.id}/delete">'
+        f'<input name="confirm" placeholder="type the name to delete" size="18" required> '
+        f'<button>Delete</button></form></td></tr>' for c in commanders)
     backup_rows = ''.join(f'<tr><td>{_e(n)}</td><td>{b / 1e6:.1f} MB</td></tr>' for n, b in copies)
     return _page('RhinoSpotter team server', f"""
 <p>Version {_e(deposits_update.VERSION)}, release: {release}<br>
@@ -218,7 +223,9 @@ Deposits: {live} ({deleted} deleted). Newest upload: {_e(_when(newest)) or 'none
 Last backup: {_e(copies[0][0]) if copies else '<span class=bad>none yet</span>'}</p>
 <h2>Commanders</h2>
 <table><tr><th>Name</th><th>Key</th><th>State</th><th>Role</th><th>Deposits spotted</th><th></th></tr>{rows}</table>
-<p class="dim">Role admin: kept for a later admin login; uploads and downloads are the same for both roles.</p>
+<p class="dim">Role admin: kept for a later admin login; uploads and downloads are the same for both roles.
+Delete: the key stops working and the commander leaves this list; their deposits stay, with their name.
+Adding the name again brings them back with a new key.{f' Deleted: {gone}.' if gone else ''}</p>
 <form method="post" action="/commanders"><p>New commander: <input name="name" maxlength="{MAX_NAME}" required>
 <button>Add and show key</button></p></form>
 <h2>Backups</h2>
@@ -248,11 +255,25 @@ def add_commander(name: str = fastapi.Form('')):
 def set_active(commander_id: int, active: int = fastapi.Form(...)):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = session.get(deposits_orm.Commander, commander_id)
-        if commander is None:
+        if commander is None or commander.deleted_time is not None:
             raise fastapi.HTTPException(404)
         commander.active = bool(active)
         session.commit()
     logger.info(f'admin: commander {commander.name!r} {"enabled" if active else "disabled"}')
+    return _back()
+
+
+@app.post('/commanders/{commander_id}/delete')
+def delete_commander(commander_id: int, confirm: str = fastapi.Form('')):
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = session.get(deposits_orm.Commander, commander_id)
+        if commander is None or commander.deleted_time is not None:
+            raise fastapi.HTTPException(404)
+        if confirm.strip() != commander.name:
+            return _page('Commander not deleted', f'<p class="bad">Type the name {_e(commander.name)} exactly to delete.</p>')
+        deposits_util.delete_commander(session, commander, _now())
+        session.commit()
+    logger.info(f'admin: commander {commander.name!r} deleted')
     return _back()
 
 
@@ -262,7 +283,7 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
         raise fastapi.HTTPException(400)
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = session.get(deposits_orm.Commander, commander_id)
-        if commander is None:
+        if commander is None or commander.deleted_time is not None:
             raise fastapi.HTTPException(404)
         commander.role = role
         session.commit()

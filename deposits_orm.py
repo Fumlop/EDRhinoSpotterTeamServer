@@ -90,6 +90,7 @@ class Commander(Declarative_Base):
     access_key:     Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)   # SQLite does not enforce the length: old 32-hex keys stay valid
     active:         Mapped[bool] = mapped_column(Boolean, nullable=False)
     role:           Mapped[str] = mapped_column(String(10), nullable=False, default='user', server_default='user')   # ROLES; uploads ignore it
+    deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)   # admin deleted: key replaced, hidden; the name stays on its deposits
     
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
@@ -137,6 +138,9 @@ class Deposit(Declarative_Base):
     depleted_time:          Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     mined_again_time:       Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)   # first ton that took depleted off
     rigs:   				Mapped[int] = mapped_column(Integer, nullable=True)
+    terrain:                Mapped[str | None] = mapped_column(String(10), nullable=True)      # TERRAINS; the spotter's only
+    depleted_by_id:         Mapped[int | None] = mapped_column(ForeignKey("commander.id", ondelete="RESTRICT"), nullable=True)
+    depleted_by:            Mapped["Commander | None"] = relationship("Commander", foreign_keys=[depleted_by_id])   # set with the Depleted mark, cleared with it
 
     commander_id:           Mapped[int | None] = mapped_column(ForeignKey("commander.id", ondelete="RESTRICT"), nullable=True, index=True)
     commander:              Mapped["Commander | None"] = relationship("Commander", foreign_keys=[commander_id])
@@ -179,7 +183,11 @@ ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
                  ('deposit', 'system_address', 'INTEGER'),
                  ('deposit', 'mined_again_time', 'DATETIME'),
                  ('deposit', 'deleted_time', 'DATETIME'),
-                 ('commander', 'role', "VARCHAR(10) NOT NULL DEFAULT 'user'"))
+                 ('commander', 'role', "VARCHAR(10) NOT NULL DEFAULT 'user'"),
+                 ('deposit', 'terrain', 'VARCHAR(10)'),
+                 ('deposit', 'depleted_by_id', 'INTEGER REFERENCES commander(id)'),
+                 ('commander', 'deleted_time', 'DATETIME'))
+TERRAINS = ('flat', 'hills')    # the plugin's rs_core/cards.TERRAINS without None (EDRhinoSpotter)
 ROLES = ('user', 'admin')       # admin: for a later hosted admin UI; upload and download are the same for both
 
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),

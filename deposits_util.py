@@ -81,15 +81,27 @@ def lookup(session, model, name):
 
 def add_commander(session, name, role='user'):
     """New active commander with a fresh 64-hex (256-bit) access key and `role` (deposits_orm.ROLES).
-    Raises ValueError when the name exists."""
-    if lookup(session, deposits_orm.Commander, name) is not None:
+    A deleted commander of that name comes back with a new key and their deposits. Raises ValueError when
+    the name exists and is not deleted."""
+    old = lookup(session, deposits_orm.Commander, name)
+    if old is not None and old.deleted_time is None:
         raise ValueError(f'commander "{name}" exists')
+    if old is not None:
+        old.access_key, old.active, old.role, old.deleted_time = secrets.token_hex(32), True, role, None
+        return old
     commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True, role=role)
     session.add(commander)
     return commander
 
 
 TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)        # upload token lifetime, d; then the plugin sends the access key once for a new one
+
+
+def delete_commander(session, commander, now):
+    """Admin delete: key replaced by one never shown, tokens removed, inactive, hidden. The row stays:
+    its deposits keep `spotted_by` / `depleted_by`."""
+    commander.access_key, commander.active, commander.deleted_time = secrets.token_hex(32), False, now
+    session.execute(sa.delete(deposits_orm.UploadToken).where(deposits_orm.UploadToken.commander_id == commander.id))
 
 
 def authenticate(session, key, now):

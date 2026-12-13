@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+- Terrain (`flat` / `hills`) stored from the spotter's upload, sent in the download; a teammate's is ignored; an upload without it (plugin before 8.1.0) keeps the stored one; another value is stored as none. #2
+- `depleted_by`: the commander who set the Depleted mark; cleared with the mark; sent while the mark is on. #2
+- Download entries carry `id`. A request with `"features": ["deleted"]` gets deleted deposits with `"deleted": true` and their fields; without it they stay out. #1
+- Admin UI: delete a commander (type the name). Key and tokens stop working, the row stays hidden so their deposits keep `spotted_by`; adding the name again brings them back with a new key. `deposits_cli.py list` shows `deleted`.
+- `upgrade` adds `deposit.terrain`, `deposit.depleted_by_id`, `commander.deleted_time`.
+- Admin UI: enable/disable and role refuse a deleted commander (404).
+- Works with RhinoSpotter 8.1.0 (team flag, deleted flag, hide list) and with older plugins (no `features`: deleted deposits left out; no `terrain`: stored one kept).
+- E2E `e2e/requests_e2e.py` 27/27; `e2e/deposits_server_e2e.py` 153/153 (check 27: plugin 8.1.0).
+
 ## 1.1.0
 
 - Admin UI on its own port (127.0.0.1:9001 by default, `ADMIN_HOST`, `ADMIN_PORT`), password `ADMIN_PASSWORD` (12+ characters; off without one; `install` sets one in a new `.env`): commanders (add with key shown once, disable, enable), status, back up now, find and delete deposits (one, or all of a commander after typing the name). Basic auth; 10 wrong passwords per address lock it for 10 min; POSTs only from its own page (Sec-Fetch-Site, else Origin); not frameable. A short password, an `ADMIN_HOST` that is not loopback/LAN (0.0.0.0 included) or a taken port keep only the admin UI off, with an ERROR line.

@@ -126,6 +126,9 @@ REQUIRED_FIELDS = (
 )
 
 
+KEEP = object()                 # clean_entry: field not sent
+
+
 def _number(value):
     """int or finite float, not bool."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -188,6 +191,9 @@ def clean_entry(entry):
         mined_again_at = _time(entry.get('mined_again_at'))
     except (ValueError, OverflowError) as exc:
         return None, f'bad date: {exc}'
+    terrain = entry.get('terrain', KEEP)                # absent (plugin before 8.1.0): stored terrain kept
+    if terrain is not KEEP and terrain not in deposits_orm.TERRAINS:
+        terrain = None
     latest = _utc(datetime.datetime.now(datetime.timezone.utc)) + datetime.timedelta(days=1)
     for moment in (depleted_at, marked_at, mined_again_at):
         if moment is not None and not EARLIEST <= moment <= latest:
@@ -198,32 +204,35 @@ def clean_entry(entry):
             'longitude': float(entry['longitude']), 'planet_radius': radius, 'system_address': address,
             'amount': entry['amount'], 'density': entry['density'],
             'depleted': entry['depleted'], 'depleted_at': depleted_at, 'mined_again_at': mined_again_at,
-            'marked_at': marked_at}, ''
+            'marked_at': marked_at, 'terrain': terrain}, ''
 
 
 def _state(deposit):
     """The stored values whose change raises rev."""
     return (deposit.system_id, deposit.location, deposit.latitude, deposit.longitude,
             deposit.planet_radius, deposit.system_address, deposit.rigs, deposit.density_id, deposit.amount_id,
-            deposit.depleted, deposit.depleted_time, deposit.mined_again_time, deposit.marked_time)
+            deposit.depleted, deposit.depleted_time, deposit.mined_again_time, deposit.marked_time,
+            deposit.terrain, deposit.depleted_by_id)
 
 
 def _iso(moment):
     return None if moment is None else moment.isoformat() + 'Z'
 
 
-def changes(session, after):
+def changes(session, after, deleted=False):
     """Deposits with rev > `after`, oldest change first, at most PAGE -> (rev to ask from next, list, more).
-    `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev, are not listed."""
+    `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev; listed with
+    "deleted": true only when `deleted` (the request's "features" has "deleted"), else left out."""
     top = deposits_util.top_rev(session)
     if after > top:
         after = 0
     Deposit = deposits_orm.Deposit
     load = [sqlalchemy.orm.selectinload(relation) for relation in
-            (Deposit.system, Deposit.body, Deposit.material, Deposit.density, Deposit.amount, Deposit.commander)]
+            (Deposit.system, Deposit.body, Deposit.material, Deposit.density, Deposit.amount, Deposit.commander,
+             Deposit.depleted_by)]
     rows = session.scalars(sqlalchemy.select(Deposit).where(Deposit.rev > after).options(*load)
                            .order_by(Deposit.rev).limit(PAGE)).all()
-    out = [{'system': d.system.name if d.system else None, 'body': d.body.name if d.body else None,
+    out = [{'id': d.id, 'system': d.system.name if d.system else None, 'body': d.body.name if d.body else None,
             'material': d.material.name if d.material else None, 'location': d.location,
             'latitude': d.latitude, 'longitude': d.longitude, 'planet_radius': d.planet_radius,
             'system_address': d.system_address,
@@ -231,8 +240,11 @@ def changes(session, after):
             'amount': d.amount.name if d.amount else None, 'depleted': bool(d.depleted),
             'depleted_at': _iso(d.depleted_time), 'mined_again_at': _iso(d.mined_again_time),
             'marked_at': _iso(d.marked_time),
-            'spotted_by': d.commander.name if d.commander else None, 'rev': d.rev} for d in rows
-           if d.deleted_time is None]
+            'terrain': d.terrain,
+            'depleted_by': d.depleted_by.name if d.depleted and d.depleted_by else None,
+            'spotted_by': d.commander.name if d.commander else None, 'rev': d.rev,
+            **({'deleted': True} if d.deleted_time else {})} for d in rows
+           if d.deleted_time is None or deleted]
     last = rows[-1].rev if rows else after
     return last, out, last < top
 
@@ -240,8 +252,8 @@ def changes(session, after):
 def store(session, commander, fields, now):
     """Insert or update the one row for this deposit. Returns 'new', 'changed' or 'same'.
 
-    The spotter (first uploader) may change location, rigs, density, marked_at, planet_radius.
-    Anyone: amount, a depleted mark, a missing planet_radius or system_address. depleted is cleared only by
+    The spotter (first uploader) may change location, rigs, density, terrain, marked_at, planet_radius.
+    Anyone: amount, a depleted mark (depleted_by = the sender), a missing planet_radius or system_address. depleted is cleared only by
     `mined_again_at` newer than the mark; a depleted mark not newer than `mined_again_time` is ignored.
     """
     body = deposits_util.get_or_add(session, deposits_orm.Body, fields['body'])
@@ -267,6 +279,8 @@ def store(session, commander, fields, now):
         deposit.rigs = fields['rigs']
         deposit.density = deposits_util.lookup(session, deposits_orm.Density, fields['density']) or deposit.density
         deposit.marked_time = fields['marked_at']
+        if fields['terrain'] is not KEEP:
+            deposit.terrain = fields['terrain']
     if fields['planet_radius'] and (created or deposit.commander_id == commander.id or not deposit.planet_radius):
         deposit.planet_radius = fields['planet_radius']
     if fields['system_address'] is not None and deposit.system_address is None:
@@ -277,12 +291,14 @@ def store(session, commander, fields, now):
             and (deposit.depleted_time is None or again > deposit.depleted_time)):
         # Mined after the Depleted mark (plugin: a ton REGEN_DAYS+ after it): active again, from anyone.
         deposit.depleted, deposit.depleted_time, deposit.mined_again_time = False, None, again
+        deposit.depleted_by = None
         if deposit.amount is not None and deposit.amount.name == 'Depleted':
             deposit.amount = None
     elif (fields['depleted'] and not deposit.depleted
             and (deposit.mined_again_time is None or (fields['depleted_at'] or now) > deposit.mined_again_time)):
         deposit.depleted = True
         deposit.depleted_time = fields['depleted_at'] or now
+        deposit.depleted_by = commander
     elif created:
         deposit.depleted = False
     session.flush()
@@ -339,6 +355,8 @@ def submit(data: dict):
     if not isinstance(deposits, list):
         raise fastapi.HTTPException(status_code=400, detail="Missing required field: deposits (a list)")
     after = data.get('after')
+    features = data.get('features')
+    with_deleted = isinstance(features, list) and 'deleted' in features
     if after is not None and (not isinstance(after, int) or isinstance(after, bool) or not 0 <= after <= MAX_REV):
         raise fastapi.HTTPException(status_code=400, detail=f"after must be an integer 0..{MAX_REV}")
     if len(deposits) > MAX_BATCH:
@@ -403,7 +421,7 @@ def submit(data: dict):
         if after is None:
             answer['rev'] = deposits_util.top_rev(session)
         else:
-            rev, page, more = changes(session, after)
+            rev, page, more = changes(session, after, with_deleted)
             answer.update(rev=rev, more=more, deposits=page)
             if page:
                 logger.info(f'submit: CMDR {commander.name} downloads {len(page)} after rev {after}')
