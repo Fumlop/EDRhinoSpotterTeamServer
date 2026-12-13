@@ -2,3 +2,5 @@
 *.sh text eol=lf
 # Batch files: CRLF, cmd.exe misreads labels in LF files.
 *.bat text eol=crlf
+# Not in a release download (update, Source code zip).
+e2e/ export-ignore

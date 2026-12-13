@@ -4,13 +4,18 @@ caller's session; nothing is cached between sessions.
 """
 
 # Python std lib
+import base64
 import contextlib
+import hashlib
+import hmac
+import json
 import datetime
 import math
 import os
 import secrets
 import sqlite3
 import sys
+import threading
 
 import sqlalchemy as sa
 
@@ -23,6 +28,9 @@ MATCH_DISTANCE_M = 100.0
 # (the plugin sends 6).
 MATCH_DECIMALS = 4
 
+
+# Serialises writes (uploads, admin UI): next_rev() reads max(rev), two writers must not both get the same one.
+WRITE_LOCK = threading.Lock()
 
 BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)      # newest copies kept in backups/ beside the db; 14 d at one a day
 
@@ -71,11 +79,12 @@ def lookup(session, model, name):
     return cache[(model, name)]
 
 
-def add_commander(session, name):
-    """New active commander with a fresh 64-hex (256-bit) access key. Raises ValueError when the name exists."""
+def add_commander(session, name, role='user'):
+    """New active commander with a fresh 64-hex (256-bit) access key and `role` (deposits_orm.ROLES).
+    Raises ValueError when the name exists."""
     if lookup(session, deposits_orm.Commander, name) is not None:
         raise ValueError(f'commander "{name}" exists')
-    commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True)
+    commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True, role=role)
     session.add(commander)
     return commander
 
@@ -97,13 +106,53 @@ def authenticate(session, key, now):
     return None, None
 
 
+def _secret(session):
+    """HMAC key for tokens: setting 'token_secret', 32 random bytes made on first use."""
+    row = session.get(deposits_orm.Setting, 'token_secret')
+    if row is None:
+        row = deposits_orm.Setting(name='token_secret', value=secrets.token_hex(32))
+        session.add(row)
+        session.flush()
+    return bytes.fromhex(row.value)
+
+
+def _b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
+
+
+def sign_token(session, name, role, expires):
+    """'<payload>.<signature>': base64url JSON {"name", "role", "exp" (unix s), "n" (nonce)} and its
+    HMAC-SHA256 with _secret(), both base64url without padding."""
+    payload = _b64(json.dumps({'name': name, 'role': role, 'exp': int(expires.replace(tzinfo=datetime.timezone.utc).timestamp()),
+                               'n': secrets.token_hex(8)}, separators=(',', ':')).encode())
+    return f'{payload}.{_b64(hmac.new(_secret(session), payload.encode(), hashlib.sha256).digest())}'
+
+
+def read_token(session, token, now):
+    """The payload dict of a token sign_token() made, signature right and not expired; else None.
+    Name and role are those at issue time: check the commander row for the current ones."""
+    payload, _, signature = (token or '').partition('.')
+    expected = _b64(hmac.new(_secret(session), payload.encode(), hashlib.sha256).digest())
+    if not payload or not hmac.compare_digest(signature.encode(), expected.encode()):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get('exp'), int):
+        return None
+    return data if data['exp'] > now.replace(tzinfo=datetime.timezone.utc).timestamp() else None
+
+
 def issue_token(session, commander, now):
-    """New upload token for `commander`, valid TOKEN_DAYS; the commander's other tokens are deleted
-    (1 row per commander, also for plugins before 8.0.0 that send the access key every time)."""
+    """New upload token for `commander`, valid TOKEN_DAYS, signed with name and role (sign_token); the
+    commander's other tokens are deleted (1 row per commander, also for plugins before 8.0.0 that send
+    the access key every time). Uploads look the token up in its row; the signature is for an admin login."""
     session.execute(sa.delete(deposits_orm.UploadToken)
                     .where(deposits_orm.UploadToken.commander_id == commander.id))
-    token = deposits_orm.UploadToken(commander_id=commander.id, token=secrets.token_hex(32),
-                                     expires=now + datetime.timedelta(days=TOKEN_DAYS))
+    expires = now + datetime.timedelta(days=TOKEN_DAYS)
+    token = deposits_orm.UploadToken(commander_id=commander.id, expires=expires,
+                                     token=sign_token(session, commander.name, commander.role, expires))
     session.add(token)
     return token
 
@@ -126,7 +175,8 @@ def same_spot(radius, lat1, lon1, lat2, lon2):
 
 def find_deposit(session, body, material, latitude, longitude, planet_radius, system_address=None):
     """The stored deposit on `body` with `material` nearest to lat/lon within MATCH_DISTANCE_M, or None.
-    Radius: the upload's, else the stored row's. A row with another known system_address is skipped."""
+    Radius: the upload's, else the stored row's. A row with another known system_address is skipped.
+    A live row wins over a deleted one at any distance; a deleted one only when no live row matches."""
     if body.id is None or material.id is None:
         return None
     rows = session.scalars(sa.select(deposits_orm.Deposit)
@@ -147,8 +197,9 @@ def find_deposit(session, body, material, latitude, longitude, planet_radius, sy
             metres = 0.0
         else:
             continue
-        if best is None or metres < best_m:
-            best, best_m = row, metres
+        rank = (row.deleted_time is not None, metres)
+        if best is None or rank < best_m:
+            best, best_m = row, rank
     return best
 
 

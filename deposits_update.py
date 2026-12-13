@@ -18,10 +18,11 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
+found = None                # newest release tag of the server's last check (deposits_server._update_check)
 RELEASES = os.environ.get('TEAMSERVER_RELEASES') or 'https://github.com/Fumlop/EDRhinoSpotterTeamServer'
 HERE = os.path.dirname(os.path.abspath(__file__))
-PID_FILE = os.path.join(HERE, 'server.pid')
+PID_FILE = os.environ.get('PID_FILE') or os.path.join(HERE, 'server.pid')       # PID_FILE: tests, a second server
 KEEP = ('.env', '.venv', 'backups', 'server.pid', 'server.log', '.git')
 TIMEOUT_S = 20
 
@@ -48,20 +49,36 @@ def newer(tag):
     return _numbers(tag) is not None and _numbers(tag) > _numbers(VERSION)
 
 
+def _answers():
+    """Whether the server answers /health on HOST:PORT of .env (0.0.0.0 / :: asked on 127.0.0.1)."""
+    import deposits_config
+    host = deposits_config.get('HOST', '127.0.0.1')
+    host = '127.0.0.1' if host in ('0.0.0.0', '::', '') else host
+    try:
+        with urllib.request.urlopen(f'http://{host}:{deposits_config.get("PORT", 9000)}/health', timeout=5) as answer:
+            return answer.status == 200
+    except OSError:
+        return False
+
+
 def _stop():
-    """End the process in server.pid and wait up to 10 s. False when it was not running."""
+    """End the server: the pid in server.pid, only while /health answers (a stale file after a crash can
+    name another process). Returns 'stopped', 'not running', 'unsure' (pid alive, no /health: a hung server
+    or another process), or 'still running' after 10 s."""
     try:
         pid = int(open(PID_FILE, encoding='utf-8').read().strip())
     except (OSError, ValueError):
-        return False
+        return 'not running'
     if not _alive(pid):
-        return False
+        return 'not running'
+    if not _answers():
+        return 'unsure'
     os.kill(pid, signal.SIGTERM)            # Windows: TerminateProcess
     for _ in range(100):
         if not _alive(pid):
-            break
+            return 'stopped'
         time.sleep(0.1)
-    return True
+    return 'still running'
 
 
 def _alive(pid):
@@ -83,18 +100,25 @@ def _alive(pid):
     return True
 
 
-def _copy(tag):
-    """Download the release zip of `tag` and copy its files over HERE, KEEP left alone."""
+def _download(tag):
+    """The release zip of `tag`. Raises OSError or zipfile.BadZipFile."""
     with urllib.request.urlopen(f'{RELEASES}/archive/refs/tags/{tag}.zip', timeout=TIMEOUT_S) as answer:
-        archive = zipfile.ZipFile(io.BytesIO(answer.read()))
+        return zipfile.ZipFile(io.BytesIO(answer.read()))
+
+
+def _copy(archive):
+    """Copy the files of `archive` over HERE, KEEP left alone; entries that would land outside HERE skipped."""
+    root = os.path.realpath(HERE)
     for name in archive.namelist():
         parts = name.split('/', 1)          # GitHub wraps everything in <repo>-<tag>/
         if len(parts) < 2 or not parts[1] or name.endswith('/'):
             continue
         relative = parts[1]
-        if relative.split('/')[0] in KEEP or relative.startswith('ed_deposits.db') or '..' in relative.split('/'):
+        if relative.split('/')[0] in KEEP or relative.startswith('ed_deposits.db') or '\\' in relative or ':' in relative:
             continue
-        target = os.path.join(HERE, *relative.split('/'))
+        target = os.path.realpath(os.path.join(root, *relative.split('/')))
+        if os.path.commonpath([root, target]) != root or target == root:
+            continue
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with archive.open(name) as src, open(target, 'wb') as dst:
             shutil.copyfileobj(src, dst)
@@ -127,13 +151,35 @@ def main(argv):
     if command == 'check':
         print(f'Update available: {tag} (running {VERSION}). Run update.sh / update.bat.')
         return 0
-    was_running = _stop()
-    print('Server stopped.' if was_running else 'Server was not running (no server.pid).')
-    _copy(tag)
-    print(f'Files of {tag} copied; .env, db and backups kept.')
-    install = ['sh', os.path.join(HERE, 'install.sh')] if os.name != 'nt' else ['cmd', '/c', os.path.join(HERE, 'install.bat')]
-    subprocess.run(install, cwd=HERE, check=True)
-    if was_running:
+    try:
+        archive = _download(tag)
+    except (OSError, zipfile.BadZipFile) as exc:
+        print(f'Download of {tag} failed ({type(exc).__name__}); nothing changed, the server keeps running. Try again later.')
+        return 1
+    state = _stop()
+    if state == 'still running':
+        print('The server did not stop within 10 s; nothing changed. Stop it yourself, then run the update again.')
+        return 1
+    if state == 'unsure':
+        print('server.pid names a running process that does not answer /health; nothing changed. Stop the server '
+              'yourself, or delete server.pid if that process is not the server, then run the update again.')
+        return 1
+    print('Server stopped.' if state == 'stopped' else 'Server was not running.')
+    import deposits_orm, deposits_util       # noqa: E401  .env read here, not on import of this module
+    if os.path.exists(deposits_orm.DB_FILEPATH):
+        print(f'Backup: {os.path.basename(deposits_util.backup())}')
+    try:
+        _copy(archive)
+        print(f'Files of {tag} copied; .env, db and backups kept.')
+        install = ['sh', os.path.join(HERE, 'install.sh')] if os.name != 'nt' else ['cmd', '/c', os.path.join(HERE, 'install.bat')]
+        subprocess.run(install, cwd=HERE, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f'Update failed ({type(exc).__name__}); see above. The backup in backups/ holds the db from before.')
+        if state == 'stopped':
+            _start()
+            print('Server started again; output in server.log.')
+        return 1
+    if state == 'stopped':
         _start()
         print('Server started again; output in server.log.')
     return 0

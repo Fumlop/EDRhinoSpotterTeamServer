@@ -3,6 +3,7 @@ Simple server for collecting Elite Dangerous surface mining deposits data,
 storing it in a SQLite database. Run with one uvicorn worker (WRITE_LOCK is per process).
 """
 import collections
+import contextlib
 import datetime
 import logging
 import math
@@ -17,6 +18,7 @@ import fastapi.responses
 import sqlalchemy
 import sqlalchemy.orm
 
+import deposits_admin
 import deposits_config
 import deposits_orm
 import deposits_update
@@ -26,6 +28,8 @@ import deposits_util
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 logger = logging.getLogger('deposits_server')
 
+if deposits_orm.create_if_empty():
+    logger.info(f'new database {os.path.basename(deposits_orm.DB_FILEPATH)} created; add commanders in the admin UI or with deposits_cli.py add')
 if deposits_orm.missing_columns():
     raise SystemExit(f'{deposits_orm.DB_FILEPATH} is from an older example: run "python deposits_cli.py upgrade" first')
 deposits_orm.Declarative_Base.metadata.create_all(deposits_orm.engine)      # new tables only (upload_token)
@@ -50,25 +54,37 @@ UPDATE_CHECK_DAYS = deposits_config.get('UPDATE_CHECK_DAYS', 7)
 
 
 def _update_check():
-    """deposits_update.latest() at start and every UPDATE_CHECK_DAYS d; a newer release is logged as a WARNING."""
+    """deposits_update.latest() at start and every UPDATE_CHECK_DAYS d into deposits_update.found;
+    a newer release is logged as a WARNING."""
     while True:
-        tag = deposits_update.latest()
-        if tag and deposits_update.newer(tag):
-            logger.warning(f'update available: {tag} (running {deposits_update.VERSION}); run update.sh / update.bat')
-        else:
-            logger.info(f'update check: {deposits_update.VERSION} is current' if tag else 'update check: no release found')
+        try:
+            tag = deposits_update.found = deposits_update.latest()
+            if tag and deposits_update.newer(tag):
+                logger.warning(f'update available: {tag} (running {deposits_update.VERSION}); run update.sh / update.bat')
+            else:
+                logger.info(f'update check: {deposits_update.VERSION} is current' if tag else 'update check: no release found')
+        except Exception:
+            logger.exception('update check failed')
         time.sleep(UPDATE_CHECK_DAYS * 86400)
 
 
-threading.Thread(target=_update_check, name='update-check', daemon=True).start()
-with open(deposits_update.PID_FILE, 'w', encoding='utf-8') as _pid:     # read by deposits_update.py apply
-    _pid.write(str(os.getpid()))
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    """uvicorn start: server.pid (read by deposits_update.py apply), update check, admin UI when ADMIN_PASSWORD
+    is set. Not on import: deposits_cli and tests import this module."""
+    with open(deposits_update.PID_FILE, 'w', encoding='utf-8') as pid:
+        pid.write(str(os.getpid()))
+    threading.Thread(target=_update_check, name='update-check', daemon=True).start()
+    deposits_admin.start()
+    yield
+    with contextlib.suppress(OSError):
+        os.remove(deposits_update.PID_FILE)
 
-app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 app.add_middleware(fastapi.middleware.gzip.GZipMiddleware, minimum_size=1000)
 
-# Serialises writes: next_rev() reads max(rev), two requests must not both get the same one.
-WRITE_LOCK = threading.Lock()
+WRITE_LOCK = deposits_util.WRITE_LOCK
 
 # Rudimentary flood limits; volume attacks are left to the https proxy in front.
 MAX_BATCH = deposits_config.get('MAX_BATCH', 50)                  # entries per request; the plugin sends UPLOAD_BATCH = 50
@@ -198,7 +214,7 @@ def _iso(moment):
 
 def changes(session, after):
     """Deposits with rev > `after`, oldest change first, at most PAGE -> (rev to ask from next, list, more).
-    `after` above the highest rev (db replaced): from 0."""
+    `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev, are not listed."""
     top = deposits_util.top_rev(session)
     if after > top:
         after = 0
@@ -215,7 +231,8 @@ def changes(session, after):
             'amount': d.amount.name if d.amount else None, 'depleted': bool(d.depleted),
             'depleted_at': _iso(d.depleted_time), 'mined_again_at': _iso(d.mined_again_time),
             'marked_at': _iso(d.marked_time),
-            'spotted_by': d.commander.name if d.commander else None, 'rev': d.rev} for d in rows]
+            'spotted_by': d.commander.name if d.commander else None, 'rev': d.rev} for d in rows
+           if d.deleted_time is None]
     last = rows[-1].rev if rows else after
     return last, out, last < top
 
@@ -231,6 +248,8 @@ def store(session, commander, fields, now):
     material = deposits_util.get_or_add(session, deposits_orm.Material, fields['material'])
     deposit = deposits_util.find_deposit(session, body, material, fields['latitude'],
                                          fields['longitude'], fields['planet_radius'], fields['system_address'])
+    if deposit is not None and deposit.deleted_time is not None:
+        return 'same'                       # deleted by the admin: a resend does not bring it back
     created = deposit is None
     if created:
         deposit = deposits_orm.Deposit(body=body, material=material, commander=commander,

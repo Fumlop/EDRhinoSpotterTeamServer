@@ -3,8 +3,8 @@ Admin commands for the deposits server db (DEPOSITS_DB, default ed_deposits.db b
 
     python deposits_cli.py init [--force]   create the tables; --force drops an existing db's data
     python deposits_cli.py upgrade          older db: add new columns, merge duplicate rows (backup first)
-    python deposits_cli.py add NAME         new commander, prints the access key
-    python deposits_cli.py list             commanders, active flag, first 4 characters of each key
+    python deposits_cli.py add NAME [--admin]  new commander (role user, or admin), prints the access key
+    python deposits_cli.py list             commanders, active flag, role, first 4 characters of each key
     python deposits_cli.py disable NAME     key refused from now on (401)
     python deposits_cli.py backup           copy the db into backups/ now (the server does it daily)
 """
@@ -90,10 +90,10 @@ def upgrade():
           f'{len(unnumbered)} given a rev')
 
 
-def add(name):
+def add(name, role='user'):
     with deposits_orm.SessionFactory() as session:
         try:
-            commander = deposits_util.add_commander(session, name)
+            commander = deposits_util.add_commander(session, name, role)
         except ValueError as exc:
             sys.exit(str(exc))
         session.commit()
@@ -103,7 +103,7 @@ def add(name):
 def list_commanders():
     with deposits_orm.SessionFactory() as session:
         for commander in session.scalars(sa.select(deposits_orm.Commander).order_by(deposits_orm.Commander.name)):
-            print(f'{"active  " if commander.active else "disabled"}  {commander.name}: {commander.access_key[:4]}...')
+            print(f'{"active  " if commander.active else "disabled"}  {commander.role:5}  {commander.name}: {commander.access_key[:4]}...')
 
 
 def disable(name):
@@ -121,7 +121,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('init').add_argument('--force', action='store_true')
     commands.add_parser('upgrade')
-    commands.add_parser('add').add_argument('name')
+    adding = commands.add_parser('add')
+    adding.add_argument('name')
+    adding.add_argument('--admin', action='store_true')
     commands.add_parser('list')
     commands.add_parser('disable').add_argument('name')
     commands.add_parser('backup')
@@ -131,7 +133,7 @@ def main(argv=None):
     elif args.command == 'upgrade':
         upgrade()
     elif args.command == 'add':
-        add(args.name)
+        add(args.name, 'admin' if args.admin else 'user')
     elif args.command == 'list':
         list_commanders()
     elif args.command == 'disable':

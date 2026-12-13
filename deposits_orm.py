@@ -89,6 +89,7 @@ class Commander(Declarative_Base):
     name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
     access_key:     Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)   # SQLite does not enforce the length: old 32-hex keys stay valid
     active:         Mapped[bool] = mapped_column(Boolean, nullable=False)
+    role:           Mapped[str] = mapped_column(String(10), nullable=False, default='user', server_default='user')   # ROLES; uploads ignore it
     
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
@@ -146,6 +147,7 @@ class Deposit(Declarative_Base):
     import_state:           Mapped["ImportState | None"] = relationship("ImportState", foreign_keys=[import_state_id])
 
     uploaded_time:          Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)   # first upload
+    deleted_time:           Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)   # admin delete; not downloaded, resends ignored
     # Raised to max(rev) + 1 on insert and on every change; a client asks for rev > its last.
     rev:                    Mapped[int] = mapped_column(Integer, nullable=True, index=True)
 
@@ -160,15 +162,25 @@ class UploadToken(Declarative_Base):
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     commander_id:   Mapped[int] = mapped_column(ForeignKey("commander.id", ondelete="CASCADE"), nullable=False, index=True)
     commander:      Mapped["Commander"] = relationship("Commander", foreign_keys=[commander_id])
-    token:          Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    token:          Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)   # signed, ~150 chars (deposits_util.issue_token); SQLite ignores the length
     expires:        Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)      # naive UTC
+
+
+class Setting(Declarative_Base):
+    """Server-wide values kept in the db (and its backups): token_secret."""
+    __tablename__ = 'setting'
+    name:           Mapped[str] = mapped_column(String(40), primary_key=True)
+    value:          Mapped[str] = mapped_column(String(200), nullable=False)
 
 
 # Columns added after the first release of this example: (table, column, SQL type). upgrade() adds them.
 ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
                  ('deposit', 'rev', 'INTEGER'),
                  ('deposit', 'system_address', 'INTEGER'),
-                 ('deposit', 'mined_again_time', 'DATETIME'))
+                 ('deposit', 'mined_again_time', 'DATETIME'),
+                 ('deposit', 'deleted_time', 'DATETIME'),
+                 ('commander', 'role', "VARCHAR(10) NOT NULL DEFAULT 'user'"))
+ROLES = ('user', 'admin')       # admin: for a later hosted admin UI; upload and download are the same for both
 
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),
            (Density, ('Low', 'Medium', 'High')),
@@ -185,6 +197,18 @@ def create_tables():
         for model, names in LOOKUPS:
             session.add_all(model(name=name) for name in names)
         session.commit()
+
+
+def create_if_empty():
+    """create_tables() and mode 600 when the db file is missing or has no tables; True when it did.
+    A db with any table is left alone (missing_columns() / upgrade handle older ones)."""
+    if not os.path.isdir(os.path.dirname(os.path.abspath(DB_FILEPATH))):
+        raise SystemExit(f'DEPOSITS_DB: folder of {DB_FILEPATH} does not exist; create it or fix DEPOSITS_DB in .env')
+    if sqlalchemy.inspect(engine).get_table_names():
+        return False
+    create_tables()
+    os.chmod(DB_FILEPATH, 0o600)            # holds every access key; Linux: owner only
+    return True
 
 
 def missing_columns():

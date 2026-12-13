@@ -1,3 +1,4 @@
+@echo off
 rem HOST, PORT, LIMIT_CONCURRENCY: .env, else 127.0.0.1:9000, 20.
 cd /d "%~dp0"
 set "HOST=127.0.0.1"
