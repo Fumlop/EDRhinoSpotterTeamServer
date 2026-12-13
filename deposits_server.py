@@ -58,13 +58,13 @@ RATE_PER_MIN = deposits_config.get('RATE_PER_MIN', 120)              # requests 
 _recent = collections.defaultdict(collections.deque)   # commander id -> monotonic times of the last 60 s
 _recent_lock = threading.Lock()
 PAGE = deposits_config.get('PAGE', 200)                      # deposits per download answer; 200 are about 60 KB JSON, 10 KB gzip
-MAX_NAME = 64                   # characters of a system/body/material name; the plugin's share.MAX_TEXT
+MAX_NAME = 64                   # characters of a system/body/material name; the plugin's rs_core/share.MAX_TEXT (EDRhinoSpotter)
 MAX_REV = 2 ** 62               # largest "after"; SQLite INTEGER is 64-bit signed
-MAX_ADDRESS = 2 ** 62           # largest system_address kept, as rs_core/share.RANGES; else stored as None
+MAX_ADDRESS = 2 ** 62           # largest system_address kept, as the plugin's rs_core/share.RANGES; else stored as None
 NEW_PER_DAY = deposits_config.get('NEW_PER_DAY', 250)               # fresh new deposits per commander per 24 h; a batch with a fresh new one over it: 429
 FRESH_HOURS = deposits_config.get('FRESH_HOURS', 48)                # fresh: marked_at missing or within 48 h; older bookmarks (first sync) are not limited
 EARLIEST = datetime.datetime(2014, 12, 16)      # Elite Dangerous release; dates before it are refused
-# Surface materials, as rs_core/spotmark.MATERIALS; others are refused (the plugin drops them on download).
+# Surface materials, as the plugin's rs_core/spotmark.MATERIALS (EDRhinoSpotter); others are refused (the plugin drops them on download).
 MATERIALS = frozenset(m.lower() for m in (
     "Alexandrite", "Bastnasite", "Bromellite", "Copper", "Deuterium",
     "Diamond", "Gold", "Grandidierite", "Haematite", "Helium", "Helium-3",
@@ -292,7 +292,7 @@ def health():
 @app.post("/submit")
 def submit(data: dict):
     """Store a batch, answer counts, a new upload token when the access key was sent, and "rev" or
-    with "after" a download page. Contract: docs/UPLOAD.md, DEPOSITS_SERVER.md."""
+    with "after" a download page. Contract: EDRhinoSpotter docs/UPLOAD.md, README.md."""
     access_key = data.get('access_key')
     if not access_key or not isinstance(access_key, str):
         raise fastapi.HTTPException(status_code=401, detail="Missing required field: access_key")

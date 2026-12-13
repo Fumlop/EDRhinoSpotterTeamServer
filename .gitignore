@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+ed_deposits.db*
+backups/
+.env
+*.wpr
+*.wpu

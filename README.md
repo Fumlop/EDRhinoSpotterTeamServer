@@ -1,4 +1,4 @@
-# Deposits Server Example
+# RhinoSpotter Team Server
 
 A small server your team runs to collect RhinoSpotter bookmarks. There is no
 global server: each team runs its own. Python 3.13 or 3.14, FastAPI, Uvicorn,
@@ -144,7 +144,8 @@ Browse the data with [DB Browser for SQLite](https://sqlitebrowser.org/).
 | `POST /submit` | `{"access_key": "<key or upload token>", "deposits": [...]}` from the plugin. 200: `{"status": "ok", "new", "changed", "same", "skipped", "rev"}`, plus `upload_token` and `expires` when a new token is due. With `"after": <rev>`: `rev`, `more`, `deposits` (changed after that rev, 200 at most). 400 also for `after` not an integer >= 0. 401: key or token missing, unknown, expired or disabled. 400: no `deposits` list. 413, 429: limits above. |
 | `GET /health` | `{"status": "ok"}`, no key needed |
 
-What the plugin sends: [docs/UPLOAD.md](../../docs/UPLOAD.md).
+What the plugin sends: [docs/UPLOAD.md](https://github.com/Fumlop/EDRhinoSpotter/blob/main/docs/UPLOAD.md) in the
+[RhinoSpotter plugin repo](https://github.com/Fumlop/EDRhinoSpotter).
 
 ## Contact
 

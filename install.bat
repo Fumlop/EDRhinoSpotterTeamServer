@@ -15,4 +15,4 @@ if not exist .env (copy example.env .env >nul & echo Created .env from example.e
 echo.
 echo Next:
 echo   .venv\Scripts\python.exe deposits_cli.py add "CMDR Name"   (prints the access key)
-echo   run_server.bat                                        (start; put an https proxy in front, see DEPOSITS_SERVER.md)
+echo   run_server.bat                                        (start; put an https proxy in front, see README.md)

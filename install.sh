@@ -21,4 +21,4 @@ fi
 echo
 echo "Next:"
 echo "  .venv/bin/python deposits_cli.py add \"CMDR Name\"   (prints that commander's access key)"
-echo "  ./run_server.sh                                   (start; put an https proxy in front, see DEPOSITS_SERVER.md)"
+echo "  ./run_server.sh                                   (start; put an https proxy in front, see README.md)"
