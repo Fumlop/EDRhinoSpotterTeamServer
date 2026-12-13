@@ -1135,7 +1135,9 @@ def main():
           "Nothing deleted" in wrong_confirm.text and bodies3 == bodies2 and right_confirm == 303
           and bodies4 == ["E2E Admin Bob"], f"{bodies3} -> {bodies4}")
     home = requests.get(admin + "/", auth=auth, timeout=5).text
-    check("26 status counts live and deleted apart", "Deposits: 1 (3 deleted)" in home, re.sub(r"\s+", " ", home)[:300])
+    check("26 status counts live and deleted apart",
+          '<span class="big" id="live">1</span><span class="dim" id="deleted">3 deleted</span>' in home,
+          re.sub(r"\s+", " ", home)[:300])
     backup_dir26 = os.path.join(os.path.dirname(first_db), "backups")
     before_b = set(os.listdir(backup_dir26)) if os.path.isdir(backup_dir26) else set()
     made = requests.post(admin + "/backup", auth=auth, headers=origin, timeout=10, allow_redirects=False).status_code
@@ -1143,7 +1145,7 @@ def main():
     new_b = sorted(after_b - before_b)
     home = requests.get(admin + "/", auth=auth, timeout=5).text
     check("26 Back up now: a new file in backups/, listed as last backup",
-          made == 303 and len(new_b) == 1 and f"Last backup: {new_b[0]}" in home, f"{made}, {new_b}")
+          made == 303 and len(new_b) == 1 and f'<span id="last-backup"><span class="mono clip">{new_b[0]}</span>' in home, f"{made}, {new_b}")
     # A live deposit 35 m from a deleted one (uploads cannot make that pair: the second would match the first,
     # so the deleted copy is planted in the db): an upload 6 m from the deleted one updates the live one.
     near_live = requests.post(url26, json={"access_key": key_bob, "deposits": [entry("E2E Near", 50.0010, 60.0)]}, timeout=10).json()
@@ -1282,6 +1284,33 @@ def main():
     team.hide(999999)
     plugin_upload(url26 + "?other", key_dan, fresh=False, timeout=8)
     check("27 Server URL changed: hide list emptied (server ids are per server)", not team.hidden(), str(team.hidden()))
+
+    # 28. Plugin 8.1.0 on Gus's PC, Gus added on trial (upload only until allowed): own bookmark up, no team
+    # bookmarks down; after Allow download now the next EDMC start downloads the team's.
+    trial_page = requests.post(admin + "/commanders", data={"name": "Gus", "trial": "open"}, auth=auth, headers=origin, timeout=5)
+    key_gus = re.search(r"<code>([0-9a-f]{64})</code>", trial_page.text).group(1)
+    gus_dir = os.path.join(OUT, "gus")
+    os.makedirs(gus_dir)
+    database.PATH = os.path.join(gus_dir, "rhinospotter.db")
+    upload.UPLOAD_DATA_FILEPATH = pathlib.Path(gus_dir, "upload_data.json")
+    spotcard.save({"system": "E2E Gus", "planet_name": "E2E Gus 1", "commodity": "Monazite", "latitude": 7.0,
+                   "longitude": 8.0, "planet_radius": 2_000_000.0, "rigs": 2, "amount": "High", "density": "High",
+                   "location_index": 1, "marked_at": "2026-12-13T10:00:00+00:00", "commander": "Gus"})
+    size = len(open(log_path, encoding="utf-8").read())
+    status = plugin_upload(url26, key_gus)
+    trial_log = open(log_path, encoding="utf-8").read()[size:]
+    with sqlite3.connect(first_db) as conn:
+        gus_id = conn.execute("SELECT id FROM commander WHERE name = 'Gus'").fetchone()[0]
+        gus_rows = conn.execute("SELECT COUNT(*) FROM deposit d JOIN body b ON b.id = d.body_id WHERE b.name = 'E2E Gus 1'").fetchone()[0]
+    check("28 Gus on trial (8.1.0): own bookmark uploaded, no team bookmark downloaded, no download request",
+          gus_rows == 1 and dan("E2E T1") is None and "Download:" not in trial_log and "Upload only for now" in trial_page.text,
+          f"{status!r}, rows {gus_rows}")
+    allowed = requests.post(admin + f"/commanders/{gus_id}/trial", auth=auth, headers=origin, timeout=5, allow_redirects=False)
+    status = plugin_upload(url26, key_gus, fresh=False)
+    t1_gus = dan("E2E T1")
+    check("28 Allow download now, next EDMC start: Gus downloads the team's bookmarks (T1 team, server id)",
+          allowed.status_code == 303 and bool(t1_gus) and t1_gus["team"] and t1_gus["server_id"] == t1["server_id"],
+          f"{allowed.status_code}, {status!r}")
     database.PATH, upload.UPLOAD_DATA_FILEPATH = saved_paths
 
     guesses = [requests.get(admin + "/", auth=("admin", f"guess-{i:04d}-xxxx"), timeout=5).status_code for i in range(9)]

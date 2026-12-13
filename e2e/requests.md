@@ -34,8 +34,17 @@ Output: `e2e/out/requests-<timestamp>/report.txt`, one line per request with the
 - Commander delete: done without the name typed; a deleted commander enabled again by a POST; the old key or token still works; the commander still
   listed; their deposits lose `spotted_by`; added again, the old key works or the new one does not.
 
+- Trial (1.3.0): a trial commander's upload refused or not stored; `rev` or deposits sent to them before the
+  date; their upload missing from the team download; Allow download now not giving `rev`; the date passing
+  without `rev` coming back; a trial length not offered accepted; Allow working on a deleted commander.
+  The date passing is planted in the db (`trial_until` 1 minute ago), not waited for.
+
+- Rendering (29): home, a search and the folded deposit list saved and drawn by headless Edge to
+  `admin-*.png`; a missing png fails, no Edge is a SKIP line. The pngs are read back by eye: cut text,
+  overlaps, a missing card or button.
+
 ## What it does not cover
 
-- The browser itself (rendering, real form posts): that is the manual UI test.
+- Real form posts from a browser and the layout at phone width: the manual UI test.
 - The plugin side: `e2e/deposits_server_e2e.py` drives the real plugin.
 - Concurrency, update, first start, backups: `e2e/deposits_server_e2e.py`.

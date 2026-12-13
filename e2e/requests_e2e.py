@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 import urllib.error
@@ -18,10 +19,12 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import deposits_config                                  # noqa: E402
+from make_docs_images import EDGE, edge_png             # noqa: E402
 
 UPLOAD = f"http://127.0.0.1:{deposits_config.get('PORT', 9000)}"
 ADMIN = f"http://127.0.0.1:{deposits_config.get('ADMIN_PORT', 9001)}"
 PASSWORD = deposits_config.get('ADMIN_PASSWORD', '')
+DB = deposits_config.get('DEPOSITS_DB', os.path.join(os.path.dirname(HERE), 'ed_deposits.db'))   # as deposits_orm.DB_FILEPATH
 RUN = time.strftime("%H%M%S")
 OUT = os.path.join(HERE, "out", f"requests-{time.strftime('%Y%m%d-%H%M%S')}")
 lines, failed = [], 0
@@ -78,10 +81,27 @@ AUTH = {"Authorization": "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode(
 BROWSER = {**AUTH, "Origin": "null", "Sec-Fetch-Site": "same-origin"}     # a form post as Firefox / Chrome send it
 
 
-def add_commander(name):
-    status, page = call(ADMIN + "/commanders", form={"name": name}, headers=BROWSER)
+def add_commander(name, trial=""):
+    status, page = call(ADMIN + "/commanders", form={"name": name, "trial": trial}, headers=BROWSER)
     found = re.search(r"<code>([0-9a-f]{64})</code>", page)
     return status, found.group(1) if found else None
+
+
+def shot(path, name):
+    """Admin page `path` saved as admin-<name>.html and rendered by headless Edge to admin-<name>.png
+    (1440 x 1800 px, no window on screen). Returns the png's size in bytes, 0 when not made."""
+    _, page = call(ADMIN + path, headers=AUTH)
+    os.makedirs(OUT, exist_ok=True)
+    html_path, png = os.path.join(OUT, f"admin-{name}.html"), os.path.join(OUT, f"admin-{name}.png")
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(page)
+    return edge_png(html_path, png, 1800)
+
+
+def card(home, name):
+    """The home page's commander card of `name`, '' when not listed."""
+    found = re.search(r'<div class="card"><div class="head"><b>' + re.escape(name) + r'</b>.*?</details></div></div>', home)
+    return found.group(0) if found else ""
 
 
 def commander_id(name):
@@ -243,6 +263,54 @@ def main():
     check("24 add Bravo again: a new key works, the old one stays 401, back in the list",
           status == 200 and new_key and new_key != keys["Bravo"] and old == 401 and fresh == 200 and names["Bravo"] in home,
           f"old {old}, new {fresh}")
+
+    # Trial (1.3.0): upload only, no "rev" and no download, until the date or "Allow download now".
+    for short in ("Delta", "Echo", "Foxtrot"):
+        names[short] = f"CMDR {short} {RUN}"
+    _, keys["Delta"] = add_commander(names["Delta"], "7")
+    _, keys["Echo"] = add_commander(names["Echo"], "open")
+    bad, _ = call(ADMIN + "/commanders", form={"name": names["Foxtrot"], "trial": "5"}, headers=BROWSER)
+    status, up = submit(keys["Delta"], [deposit("D", 14.0, 24.0)])
+    _, asked = submit(keys["Delta"], [], after=0)
+    _, open_up = submit(keys["Echo"], [])
+    _, home = call(ADMIN + "/", headers=AUTH)
+    delta = card(home, names["Delta"])
+    home_png = shot("/", "home") if os.path.exists(EDGE) else 0          # while Delta and Echo are on trial
+    check("25 trial 7 days: upload stored, no rev in the answer, after=0 answers no rev and no deposits; "
+          "card TRIAL with the date and Allow download now; 'open' trial no rev; 5 days not offered: 400",
+          status == 200 and up.get("new") == 1 and "rev" not in up and "rev" not in asked and "deposits" not in asked
+          and "rev" not in open_up and "TRIAL" in delta and "Upload only; team download from " in delta and "d left)" in delta
+          and "Allow download now" in delta and "team download when you allow it" in card(home, names["Echo"]) and bad == 400,
+          f"{sorted(up)}, {sorted(asked)}, bad {bad}")
+    mine, _ = download(keys["Alpha"])
+    check("26 a trial commander's upload is in a full member's download, spotted_by set",
+          mine.get(f"E2E Req {RUN} D", {}).get("spotted_by") == names["Delta"])
+    delta_id = commander_id(names["Delta"]) or 0
+    allowed, _ = call(ADMIN + f"/commanders/{delta_id}/trial", form={}, headers=BROWSER)
+    _, after_allow = submit(keys["Delta"], [])
+    got, _ = download(keys["Delta"])
+    _, home = call(ADMIN + "/", headers=AUTH)
+    check("27 Allow download now: rev in the answer, download from 0 has the team's deposits, card ACTIVE",
+          allowed in (200, 303) and "rev" in after_allow and f"E2E Req {RUN} A" in got and "ACTIVE" in card(home, names["Delta"]),
+          f"{allowed}, {sorted(got)[:3]}")
+    with sqlite3.connect(DB) as conn:       # the date passing: trial_until set 1 minute into the past
+        conn.execute("UPDATE commander SET trial_until = datetime('now', '-1 minute') WHERE name = ?", (names["Echo"],))
+    _, ended = submit(keys["Echo"], [])
+    echo_got, _ = download(keys["Echo"])
+    gone_id = commander_id(names["Echo"]) or 0
+    call(ADMIN + f"/commanders/{gone_id}/delete", form={"confirm": names["Echo"]}, headers=BROWSER)
+    allow_deleted, _ = call(ADMIN + f"/commanders/{gone_id}/trial", form={}, headers=BROWSER)
+    check("28 trial date passed: rev in the answer without an admin step, download from 0 has the team's deposits; "
+          "Allow on a deleted commander: 404",
+          "rev" in ended and f"E2E Req {RUN} A" in echo_got and allow_deleted == 404, f"{sorted(ended)}, {allow_deleted}")
+
+    if not os.path.exists(EDGE):
+        lines.append("SKIP  29 screenshots: Microsoft Edge not found")
+        print(lines[-1])
+        return
+    sizes = [home_png, shot("/deposits?" + urllib.parse.urlencode({"q": f"E2E Req {RUN}"}), "deposits"),
+             shot("/deposits", "deposits-folded")]
+    check("29 home, a search and the folded deposit list rendered to admin-*.png (read them back)", all(sizes), sizes)
 
 
 if __name__ == "__main__":
