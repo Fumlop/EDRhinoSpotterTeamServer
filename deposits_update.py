@@ -18,7 +18,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 found = None                # newest release tag of the server's last check (deposits_server._update_check)
 RELEASES = os.environ.get('TEAMSERVER_RELEASES') or 'https://github.com/Fumlop/EDRhinoSpotterTeamServer'
 HERE = os.path.dirname(os.path.abspath(__file__))
