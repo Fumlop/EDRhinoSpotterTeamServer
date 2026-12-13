@@ -5,3 +5,6 @@ backups/
 .env
 *.wpr
 *.wpu
+# Instructions for Claude Code, not part of the server.
+CLAUDE.md
+.claude/
