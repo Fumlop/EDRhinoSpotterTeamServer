@@ -151,6 +151,7 @@ Windows: `.venv\Scripts\python.exe` in place of `python`.
 | `python deposits_cli.py disable "CMDR Name"` | That key is refused from now on |
 | `python deposits_cli.py upgrade` | Adds the columns a newer release needs (`install` and `update` run it) |
 | `python deposits_cli.py backup` | Copies the database into `backups/` now |
+| `python deposits_cli.py import FILE [--check]` | Deposits from a JSON file (see [Porting your own data](#porting-your-own-data-into-this-server)); `--check` writes nothing |
 
 ## Keys and upload tokens
 
@@ -205,13 +206,41 @@ Each entry carries `id` (the server's row id), `spotted_by`, `terrain`, and
 
 ## Porting your own data into this server
 
-Two ways. Back up first (`deposits_cli.py backup`).
+**The migration command (recommended).** Write your deposits into a JSON file,
+a list of entries (table below), then:
 
-**A. Send it like RhinoSpotter does (recommended).** Add one commander per
-original spotter (or one "Import" commander) and POST your deposits to
-`/submit` with their key, 50 per request, at most 120 requests a minute. The
-server matches duplicates (same body and material within 100 m), checks every
-entry, fills the lookup tables and numbers `rev`. Each entry:
+```
+python deposits_cli.py import my_deposits.json --check    # dry run: prints what it would do, writes nothing
+python deposits_cli.py import my_deposits.json            # backs up the db, then imports
+```
+
+- Stop the server first; the command refuses while it answers on `HOST`:`PORT`
+  from `.env` (started with another port: stop it yourself).
+- Every entry goes through the same checks and matching as an upload (not its
+  limits: no 250 a day, no 120 a minute): same body
+  and material within 100 m is the same deposit (already on the server or twice
+  in the file), whose spotter stays.
+- `commander` in each entry is the spotter. A commander not on the server is
+  added; their key is printed at the end, send it to them. A disabled or deleted
+  one stays so; their deposits go in under their name, with a note.
+- A bad entry is skipped and printed with its number and reason; the rest goes in.
+- Counts at the end: new, changed, same, skipped. Importing the same file again
+  changes nothing.
+
+```json
+[
+  {"system": "Aramo", "body": "Aramo AB 1 a", "location": 1, "material": "Monazite", "rigs": 4,
+   "latitude": 12.1, "longitude": 40.2, "planet_radius": 1800000.0, "amount": "High", "density": "Medium",
+   "depleted": false, "depleted_at": null, "marked_at": "2025-03-01T18:30:00Z", "terrain": "hills",
+   "commander": "CMDR Kessa Voight"}
+]
+```
+
+**From another machine:** POST the same entries to `/submit` with a commander's
+key, 50 per request, at most 120 requests a minute; that commander is the spotter
+of every new one, `commander` in the entry is ignored.
+
+Each entry:
 
 | Field | Required | Value |
 |---|---|---|
@@ -228,10 +257,12 @@ entry, fills the lookup tables and numbers `rev`. Each entry:
 | `system_address` | no | the journal's `SystemAddress` |
 | `terrain` | no | `flat` or `hills` |
 | `mined_again_at` | no | ISO 8601 |
+| `commander` | for `import` | the spotter's name |
 
 Old `marked_at` dates do not count against the 250 new deposits a day.
 
-**B. Insert with SQL, then let `upgrade` tidy up.** Stop the server, insert
+**Last resort, SQL then `upgrade`.** For data you cannot turn into JSON. Back
+up first (`deposits_cli.py backup`), stop the server, insert
 your rows, run `deposits_cli.py upgrade`, start the server. `upgrade` merges
 rows of the same body and material within 100 m (the lowest `id` stays, so rows
 already in the db win) and gives every row without a `rev` one, so plugins
@@ -269,7 +300,7 @@ SQL route checks nothing: a wrong material name or a latitude of 95 goes in as i
 
 ### Database schema
 
-SQLite, as `deposits_cli.py init` creates it (server 1.3.0). Indexes left out.
+SQLite, as `deposits_cli.py init` creates it (server 1.4.0). Indexes left out.
 
 ```sql
 CREATE TABLE system   (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
