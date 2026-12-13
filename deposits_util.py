@@ -79,19 +79,31 @@ def lookup(session, model, name):
     return cache[(model, name)]
 
 
-def add_commander(session, name, role='user'):
-    """New active commander with a fresh 64-hex (256-bit) access key and `role` (deposits_orm.ROLES).
-    A deleted commander of that name comes back with a new key and their deposits. Raises ValueError when
-    the name exists and is not deleted."""
+def add_commander(session, name, role='user', trial_until=None):
+    """New active commander with a fresh 64-hex (256-bit) access key, `role` (deposits_orm.ROLES) and
+    `trial_until` (naive UTC, deposits_orm.TRIAL_OPEN or None). A deleted commander of that name comes back
+    with a new key and their deposits. Raises ValueError when the name exists and is not deleted."""
     old = lookup(session, deposits_orm.Commander, name)
     if old is not None and old.deleted_time is None:
         raise ValueError(f'commander "{name}" exists')
     if old is not None:
         old.access_key, old.active, old.role, old.deleted_time = secrets.token_hex(32), True, role, None
+        old.trial_until = trial_until
         return old
-    commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True, role=role)
+    commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True, role=role,
+                                       trial_until=trial_until)
     session.add(commander)
     return commander
+
+
+def on_trial(commander, now):
+    """Whether `commander` uploads only (no "rev", no download) at `now`, naive UTC."""
+    return commander.trial_until is not None and now < commander.trial_until
+
+
+def trial_end(until):
+    """When the team download opens for a trial ending `until` (naive UTC, not None): 'when you allow it' or 'from <date> UTC'."""
+    return 'when you allow it' if until == deposits_orm.TRIAL_OPEN else f'from {until:%Y-%m-%d %H:%M} UTC'
 
 
 TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)        # upload token lifetime, d; then the plugin sends the access key once for a new one

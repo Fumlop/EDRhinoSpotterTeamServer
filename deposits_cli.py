@@ -9,6 +9,7 @@ Admin commands for the deposits server db (DEPOSITS_DB, default ed_deposits.db b
     python deposits_cli.py backup           copy the db into backups/ now (the server does it daily)
 """
 import argparse
+import datetime
 import os
 import sys
 
@@ -101,10 +102,12 @@ def add(name, role='user'):
 
 
 def list_commanders():
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     with deposits_orm.SessionFactory() as session:
         for commander in session.scalars(sa.select(deposits_orm.Commander).order_by(deposits_orm.Commander.name)):
             state = 'deleted ' if commander.deleted_time else 'active  ' if commander.active else 'disabled'
-            print(f'{state}  {commander.role:5}  {commander.name}: {commander.access_key[:4]}...')
+            trial = '' if not deposits_util.on_trial(commander, now) else f'  upload only, team download {deposits_util.trial_end(commander.trial_until)}'
+            print(f'{state}  {commander.role:5}  {commander.name}: {commander.access_key[:4]}...{trial}')
 
 
 def disable(name):

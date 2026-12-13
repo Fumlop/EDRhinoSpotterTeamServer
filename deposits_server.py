@@ -417,6 +417,8 @@ def submit(data: dict):
     answer = {"status": "ok", **counts}
     if issued:
         answer.update(upload_token=issued.token, expires=issued.expires.isoformat() + 'Z')
+    if deposits_util.on_trial(commander, now):      # no "rev": plugins 8.0.0+ ask for no download
+        return answer
     with deposits_orm.SessionFactory() as session:
         if after is None:
             answer['rev'] = deposits_util.top_rev(session)

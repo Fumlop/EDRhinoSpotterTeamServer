@@ -91,6 +91,7 @@ class Commander(Declarative_Base):
     active:         Mapped[bool] = mapped_column(Boolean, nullable=False)
     role:           Mapped[str] = mapped_column(String(10), nullable=False, default='user', server_default='user')   # ROLES; uploads ignore it
     deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)   # admin deleted: key replaced, hidden; the name stays on its deposits
+    trial_until:    Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)   # no download before then; TRIAL_OPEN
     
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
@@ -186,8 +187,10 @@ ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
                  ('commander', 'role', "VARCHAR(10) NOT NULL DEFAULT 'user'"),
                  ('deposit', 'terrain', 'VARCHAR(10)'),
                  ('deposit', 'depleted_by_id', 'INTEGER REFERENCES commander(id)'),
-                 ('commander', 'deleted_time', 'DATETIME'))
+                 ('commander', 'deleted_time', 'DATETIME'),
+                 ('commander', 'trial_until', 'DATETIME'))
 TERRAINS = ('flat', 'hills')    # the plugin's rs_core/cards.TERRAINS without None (EDRhinoSpotter)
+TRIAL_OPEN = datetime.datetime(9999, 12, 31)     # Commander.trial_until: upload only until the admin allows the download
 ROLES = ('user', 'admin')       # admin: for a later hosted admin UI; upload and download are the same for both
 
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),
