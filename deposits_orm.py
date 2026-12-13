@@ -19,23 +19,15 @@ import deposits_config
 
 
 # DEPOSITS_DB overrides the db path (E2E runs, a second server).
-_DEFAULT_DB = os.path.join(os.path.dirname(__file__), 'ed_deposits.db')
-DB_FILEPATH = deposits_config.get('DEPOSITS_DB', _DEFAULT_DB)
+DB_FILEPATH = deposits_config.get('DEPOSITS_DB', os.path.join(os.path.dirname(__file__), 'ed_deposits.db'))
 
 ### SQLALCHEMY SETUP ###
 
-engine = sqlalchemy.create_engine(f'sqlite:///{DB_FILEPATH}', echo=False,
-                                  connect_args={'timeout': 60})
+engine = sqlalchemy.create_engine(f'sqlite:///{DB_FILEPATH}', echo=False, connect_args={'timeout': 60})
 
 Declarative_Base = sqlalchemy.orm.declarative_base()
-
 # One session per request or CLI command: `with SessionFactory() as session:`.
 SessionFactory = sqlalchemy.orm.sessionmaker(bind=engine, expire_on_commit=False)
-
-
-def _restrict(target, index=True):
-    """Nullable foreign key to `target` ("table.id"), ON DELETE RESTRICT."""
-    return mapped_column(ForeignKey(target, ondelete="RESTRICT"), nullable=True, index=index)
 
 
 ## ORM CLASSES ###
@@ -45,19 +37,19 @@ class System(Declarative_Base):
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
-
+    
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
-
-
+    
+    
 class Body(Declarative_Base):
     __tablename__ = "body"
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
-
+    
     def __repr__(self):
-        return f'<{self.__class__.__name__} "{self.name}">'
+        return f'<{self.__class__.__name__} "{self.name}">'    
 
 
 class Material(Declarative_Base):
@@ -65,19 +57,19 @@ class Material(Declarative_Base):
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
-
+    
     def __repr__(self):
-        return f'<{self.__class__.__name__} "{self.name}">'
-
+        return f'<{self.__class__.__name__} "{self.name}">'    
+    
 
 class Density(Declarative_Base):
     __tablename__ = "density"
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name:           Mapped[str] = mapped_column(String(10), nullable=False, unique=True)
-
+    
     def __repr__(self):
-        return f'<{self.__class__.__name__} "{self.name}">'
+        return f'<{self.__class__.__name__} "{self.name}">'    
 
 
 class Amount(Declarative_Base):
@@ -85,9 +77,9 @@ class Amount(Declarative_Base):
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name:           Mapped[str] = mapped_column(String(10), nullable=False, unique=True)
-
+    
     def __repr__(self):
-        return f'<{self.__class__.__name__} "{self.name}">'
+        return f'<{self.__class__.__name__} "{self.name}">'    
 
 
 class Commander(Declarative_Base):
@@ -95,22 +87,12 @@ class Commander(Declarative_Base):
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
-
-    # SQLite does not enforce the length: old 32-hex keys stay valid.
-    access_key:     Mapped[str] = mapped_column(String(64), nullable=False, unique=True,
-                                                index=True)
+    access_key:     Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)   # SQLite does not enforce the length: old 32-hex keys stay valid
     active:         Mapped[bool] = mapped_column(Boolean, nullable=False)
-
-    # ROLES; uploads ignore it.
-    role:           Mapped[str] = mapped_column(String(10), nullable=False, default='user',
-                                                server_default='user')
-
-    # Admin deleted: key replaced, hidden; the name stays on its deposits.
-    deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
-
-    # No download before then; TRIAL_OPEN.
-    trial_until:    Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
-
+    role:           Mapped[str] = mapped_column(String(10), nullable=False, default='user', server_default='user')   # ROLES; uploads ignore it
+    deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)   # admin deleted: key replaced, hidden; the name stays on its deposits
+    trial_until:    Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)   # no download before then; TRIAL_OPEN
+    
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
 
@@ -120,9 +102,9 @@ class ImportState(Declarative_Base):
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name:           Mapped[str] = mapped_column(String(10), nullable=False, unique=True)
-
+    
     def __repr__(self):
-        return f'<{self.__class__.__name__} "{self.name}">'
+        return f'<{self.__class__.__name__} "{self.name}">'    
 
 
 class Deposit(Declarative_Base):
@@ -130,98 +112,63 @@ class Deposit(Declarative_Base):
     `commander` is the spotter (first uploader)."""
     __tablename__ = 'deposit'
 
-    id:                     Mapped[int] = mapped_column(Integer, primary_key=True,
-                                                        autoincrement=True, unique=True)
+    id:						Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, unique=True)
 
-    system_id:              Mapped[int | None] = _restrict("system.id")
-    system:                 Mapped["System | None"] = relationship("System",
-                                                                   foreign_keys=[system_id])
+    system_id:              Mapped[int | None] = mapped_column(ForeignKey("system.id", ondelete="RESTRICT"), nullable=True, index=True)
+    system:                 Mapped["System | None"] = relationship("System", foreign_keys=[system_id])
 
-    body_id:                Mapped[int | None] = _restrict("body.id")
+    body_id:                Mapped[int | None] = mapped_column(ForeignKey("body.id", ondelete="RESTRICT"), nullable=True, index=True)
     body:                   Mapped["Body | None"] = relationship("Body", foreign_keys=[body_id])
 
-    material_id:            Mapped[int | None] = _restrict("material.id")
-    material:               Mapped["Material | None"] = relationship("Material",
-                                                                     foreign_keys=[material_id])
+    material_id:            Mapped[int | None] = mapped_column(ForeignKey("material.id", ondelete="RESTRICT"), nullable=True, index=True)
+    material:               Mapped["Material | None"] = relationship("Material", foreign_keys=[material_id])
 
-    location:               Mapped[int] = mapped_column(Integer, nullable=True)
+    location:				Mapped[int] = mapped_column(Integer, nullable=True)
     latitude:               Mapped[float] = mapped_column(Float, nullable=True)
     longitude:              Mapped[float] = mapped_column(Float, nullable=True)
+    planet_radius:          Mapped[float] = mapped_column(Float, nullable=True)     # m; None on old uploads
+    system_address:         Mapped[int] = mapped_column(Integer, nullable=True)     # journal SystemAddress; None on old uploads
 
-    # m; None on old uploads.
-    planet_radius:          Mapped[float] = mapped_column(Float, nullable=True)
+    density_id:             Mapped[int | None] = mapped_column(ForeignKey("density.id", ondelete="RESTRICT"), nullable=True, index=True)
+    density:                Mapped["Density | None"] = relationship("Density", foreign_keys=[density_id])
 
-    # Journal SystemAddress; None on old uploads.
-    system_address:         Mapped[int] = mapped_column(Integer, nullable=True)
-
-    density_id:             Mapped[int | None] = _restrict("density.id")
-    density:                Mapped["Density | None"] = relationship("Density",
-                                                                    foreign_keys=[density_id])
-
-    amount_id:              Mapped[int | None] = _restrict("amount.id")
-    amount:                 Mapped["Amount | None"] = relationship("Amount",
-                                                                   foreign_keys=[amount_id])
+    amount_id:              Mapped[int | None] = mapped_column(ForeignKey("amount.id", ondelete="RESTRICT"), nullable=True, index=True)
+    amount:                 Mapped["Amount | None"] = relationship("Amount", foreign_keys=[amount_id])
 
     depleted:               Mapped[bool] = mapped_column(Boolean, nullable=True)
-    depleted_time:          Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True),
-                                                                      nullable=True)
+    depleted_time:          Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    mined_again_time:       Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)   # first ton that took depleted off
+    rigs:   				Mapped[int] = mapped_column(Integer, nullable=True)
+    terrain:                Mapped[str | None] = mapped_column(String(10), nullable=True)      # TERRAINS; the spotter's only
+    depleted_by_id:         Mapped[int | None] = mapped_column(ForeignKey("commander.id", ondelete="RESTRICT"), nullable=True)
+    depleted_by:            Mapped["Commander | None"] = relationship("Commander", foreign_keys=[depleted_by_id])   # set with the Depleted mark, cleared with it
 
-    # First ton that took depleted off.
-    mined_again_time:       Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True),
-                                                                      nullable=True)
-    rigs:                   Mapped[int] = mapped_column(Integer, nullable=True)
+    commander_id:           Mapped[int | None] = mapped_column(ForeignKey("commander.id", ondelete="RESTRICT"), nullable=True, index=True)
+    commander:              Mapped["Commander | None"] = relationship("Commander", foreign_keys=[commander_id])
 
-    # TERRAINS; the spotter's only.
-    terrain:                Mapped[str | None] = mapped_column(String(10), nullable=True)
+    marked_time:            Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # Set with the Depleted mark, cleared with it.
-    depleted_by_id:         Mapped[int | None] = _restrict("commander.id", index=False)
-    depleted_by:            Mapped["Commander | None"] = relationship(
-                                "Commander", foreign_keys=[depleted_by_id])
+    import_state_id:        Mapped[int | None] = mapped_column(ForeignKey("import_state.id", ondelete="RESTRICT"), nullable=True, index=True)
+    import_state:           Mapped["ImportState | None"] = relationship("ImportState", foreign_keys=[import_state_id])
 
-    commander_id:           Mapped[int | None] = _restrict("commander.id")
-    commander:              Mapped["Commander | None"] = relationship(
-                                "Commander", foreign_keys=[commander_id])
-
-    marked_time:            Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True),
-                                                                      nullable=True)
-
-    import_state_id:        Mapped[int | None] = _restrict("import_state.id")
-    import_state:           Mapped["ImportState | None"] = relationship(
-                                "ImportState", foreign_keys=[import_state_id])
-
-    # First upload.
-    uploaded_time:          Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True),
-                                                                      nullable=True)
-
-    # Admin delete; not downloaded, resends ignored.
-    deleted_time:           Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True),
-                                                                      nullable=True)
-
+    uploaded_time:          Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)   # first upload
+    deleted_time:           Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=True)   # admin delete; not downloaded, resends ignored
     # Raised to max(rev) + 1 on insert and on every change; a client asks for rev > its last.
     rev:                    Mapped[int] = mapped_column(Integer, nullable=True, index=True)
 
     def __repr__(self):
-        return (f'<{self.__class__.__name__} "{self.body.name}" loc:{self.location} '
-                f'({self.latitude}, {self.longitude}) {self.material.name}>')
+        return f'<{self.__class__.__name__} "{self.body.name}" loc:{self.location} ({self.latitude}, {self.longitude}) {self.material.name}>'
 
 
 class UploadToken(Declarative_Base):
-    """Short-lived key the server hands out in a 200 answer; the plugin sends it instead of
-    the access key."""
+    """Short-lived key the server hands out in a 200 answer; the plugin sends it instead of the access key."""
     __tablename__ = 'upload_token'
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    commander_id:   Mapped[int] = mapped_column(ForeignKey("commander.id", ondelete="CASCADE"),
-                                                nullable=False, index=True)
+    commander_id:   Mapped[int] = mapped_column(ForeignKey("commander.id", ondelete="CASCADE"), nullable=False, index=True)
     commander:      Mapped["Commander"] = relationship("Commander", foreign_keys=[commander_id])
-
-    # Signed, ~150 chars (deposits_util.issue_token); SQLite ignores the length.
-    token:          Mapped[str] = mapped_column(String(64), nullable=False, unique=True,
-                                                index=True)
-
-    # Naive UTC.
-    expires:        Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    token:          Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)   # signed, ~150 chars (deposits_util.issue_token); SQLite ignores the length
+    expires:        Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)      # naive UTC
 
 
 class Setting(Declarative_Base):
@@ -231,8 +178,7 @@ class Setting(Declarative_Base):
     value:          Mapped[str] = mapped_column(String(200), nullable=False)
 
 
-# Columns added after the first release of this example: (table, column, SQL type).
-# upgrade() adds them.
+# Columns added after the first release of this example: (table, column, SQL type). upgrade() adds them.
 ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
                  ('deposit', 'rev', 'INTEGER'),
                  ('deposit', 'system_address', 'INTEGER'),
@@ -243,15 +189,9 @@ ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
                  ('deposit', 'depleted_by_id', 'INTEGER REFERENCES commander(id)'),
                  ('commander', 'deleted_time', 'DATETIME'),
                  ('commander', 'trial_until', 'DATETIME'))
-
-# The plugin's rs_core/cards.TERRAINS without None (EDRhinoSpotter).
-TERRAINS = ('flat', 'hills')
-
-# Commander.trial_until: upload only until the admin allows the download.
-TRIAL_OPEN = datetime.datetime(9999, 12, 31)
-
-# admin: for a later hosted admin UI; upload and download are the same for both.
-ROLES = ('user', 'admin')
+TERRAINS = ('flat', 'hills')    # the plugin's rs_core/cards.TERRAINS without None (EDRhinoSpotter)
+TRIAL_OPEN = datetime.datetime(9999, 12, 31)     # Commander.trial_until: upload only until the admin allows the download
+ROLES = ('user', 'admin')       # admin: for a later hosted admin UI; upload and download are the same for both
 
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),
            (Density, ('Low', 'Medium', 'High')),
@@ -264,43 +204,29 @@ def create_tables():
     """Create every table and fill the lookup tables. Drops existing tables first."""
     Declarative_Base.metadata.drop_all(engine)
     Declarative_Base.metadata.create_all(engine)
-
     with SessionFactory() as session:
         for model, names in LOOKUPS:
             session.add_all(model(name=name) for name in names)
-
         session.commit()
 
 
 def create_if_empty():
-    """create_tables() and mode 600 when the db file is missing or has no tables; True when it
-    did. A db with any table is left alone (missing_columns() / upgrade handle older ones)."""
+    """create_tables() and mode 600 when the db file is missing or has no tables; True when it did.
+    A db with any table is left alone (missing_columns() / upgrade handle older ones)."""
     if not os.path.isdir(os.path.dirname(os.path.abspath(DB_FILEPATH))):
-        raise SystemExit(f'DEPOSITS_DB: folder of {DB_FILEPATH} does not exist; '
-                         f'create it or fix DEPOSITS_DB in .env')
-
+        raise SystemExit(f'DEPOSITS_DB: folder of {DB_FILEPATH} does not exist; create it or fix DEPOSITS_DB in .env')
     if sqlalchemy.inspect(engine).get_table_names():
         return False
-
     create_tables()
-
-    # Holds every access key; Linux: owner only.
-    os.chmod(DB_FILEPATH, 0o600)
-
+    os.chmod(DB_FILEPATH, 0o600)            # holds every access key; Linux: owner only
     return True
 
 
 def missing_columns():
-    """ADDED_COLUMNS entries the db file does not have yet.
-    Raises SystemExit when the db has no tables."""
+    """ADDED_COLUMNS entries the db file does not have yet. Raises SystemExit when the db has no tables."""
     inspector = sqlalchemy.inspect(engine)
     tables = {table for table, _, _ in ADDED_COLUMNS}
-
     if not tables <= set(inspector.get_table_names()):
-        raise SystemExit(f'{DB_FILEPATH} has no deposit table: '
-                         f'run "python deposits_cli.py init" first')
-
-    have = {table: {column['name'] for column in inspector.get_columns(table)}
-            for table in tables}
-
+        raise SystemExit(f'{DB_FILEPATH} has no deposit table: run "python deposits_cli.py init" first')
+    have = {table: {column['name'] for column in inspector.get_columns(table)} for table in tables}
     return [entry for entry in ADDED_COLUMNS if entry[1] not in have[entry[0]]]
