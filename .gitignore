@@ -8,3 +8,5 @@ backups/
 # Instructions for Claude Code, not part of the server.
 CLAUDE.md
 .claude/
+server.pid
+server.log

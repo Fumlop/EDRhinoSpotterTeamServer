@@ -19,6 +19,7 @@ import sqlalchemy.orm
 
 import deposits_config
 import deposits_orm
+import deposits_update
 import deposits_util
 
 
@@ -44,6 +45,24 @@ def _backups():
 
 
 threading.Thread(target=_backups, name='backup', daemon=True).start()
+
+UPDATE_CHECK_DAYS = deposits_config.get('UPDATE_CHECK_DAYS', 7)
+
+
+def _update_check():
+    """deposits_update.latest() at start and every UPDATE_CHECK_DAYS d; a newer release is logged as a WARNING."""
+    while True:
+        tag = deposits_update.latest()
+        if tag and deposits_update.newer(tag):
+            logger.warning(f'update available: {tag} (running {deposits_update.VERSION}); run update.sh / update.bat')
+        else:
+            logger.info(f'update check: {deposits_update.VERSION} is current' if tag else 'update check: no release found')
+        time.sleep(UPDATE_CHECK_DAYS * 86400)
+
+
+threading.Thread(target=_update_check, name='update-check', daemon=True).start()
+with open(deposits_update.PID_FILE, 'w', encoding='utf-8') as _pid:     # read by deposits_update.py apply
+    _pid.write(str(os.getpid()))
 
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(fastapi.middleware.gzip.GZipMiddleware, minimum_size=1000)

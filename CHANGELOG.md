@@ -14,3 +14,4 @@ Works with RhinoSpotter 8.0.0 and with older plugins (access key on every upload
 - Backups into `backups/` at start and every 24 h, 14 kept; `deposits_cli.py backup`.
 - Settings in `example.env` / `.env`; `install.sh` / `install.bat`; `run_server.sh` / `run_server.bat`.
 - Access keys 256 bit; db and backups owner-only on Linux.
+- Release check at start and every 7 days (log WARNING); `update.sh` / `update.bat` stop, update, install, start. E2E (plugin repo, check 25) with a local fake release: Windows; Linux not run.

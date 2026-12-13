@@ -63,6 +63,19 @@ not a number where one is needed stops the start with a message naming the key.
 
 `DEPOSITS_DB` in `.env` sets another database path.
 
+## Updates
+
+The server checks for a new release at start and every 7 days
+(`UPDATE_CHECK_DAYS` in `.env`) and writes `update available: vX.Y.Z` as a
+WARNING into its log. It never updates itself.
+
+To update: `./update.sh` (Linux) or `update.bat` (Windows). It stops the
+server (`server.pid`), copies the newest release over this folder, keeps
+`.env`, the database and `backups/`, runs the install script (packages, database
+upgrade) and starts the server again, output in `server.log`. Under systemd or
+another service manager: stop the service, run the update, start the service.
+`python deposits_update.py check` only tells whether there is a newer release.
+
 ## Upgrading from the example before 8.0.0
 
 Stop the server, run `python deposits_cli.py upgrade`, start it again. The server refuses to start on an
