@@ -93,6 +93,8 @@ def add_commander(session, name, role='user', trial_until=None):
     commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True, role=role,
                                        trial_until=trial_until)
     session.add(commander)
+    session.flush()
+    session.info['lookup'][(deposits_orm.Commander, name)] = commander       # lookup() above cached None
     return commander
 
 
