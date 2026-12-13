@@ -42,7 +42,9 @@ BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)
 
 def backup(keep=BACKUPS_KEPT):
     """Copy the db into backups/ beside it with the sqlite3 backup API (consistent while the
-    server writes); the newest `keep` copies stay. Returns the copy's path."""
+    server writes); the newest `keep` copies stay. Returns the copy's path.
+    Details: docs/code.md#backups
+    """
     source = deposits_orm.DB_FILEPATH
     folder = os.path.join(os.path.dirname(os.path.abspath(source)), 'backups')
     stem = os.path.splitext(os.path.basename(source))[0]
@@ -161,7 +163,9 @@ def delete_commander(session, commander, now):
 def authenticate(session, key, now):
     """(commander, token row or None) for an active commander's upload token or access key;
     (None, None) otherwise. The access key keeps working: plugins before 8.0.0 send nothing
-    else."""
+    else.
+    Details: docs/code.md#keys-and-tokens
+    """
     UploadToken = deposits_orm.UploadToken
     Commander = deposits_orm.Commander
 
@@ -239,7 +243,9 @@ def issue_token(session, commander, now):
     """New upload token for `commander`, valid TOKEN_DAYS, signed with name and role (sign_token);
     the commander's other tokens are deleted (1 row per commander, also for plugins before 8.0.0
     that send the access key every time). Uploads look the token up in its row; the signature is
-    for an admin login."""
+    for an admin login.
+    Details: docs/code.md#keys-and-tokens
+    """
     UploadToken = deposits_orm.UploadToken
     statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
     session.execute(statement)
@@ -299,7 +305,9 @@ def find_deposit(session, body, material, latitude, longitude, planet_radius,
     """The stored deposit on `body` with `material` nearest to lat/lon within MATCH_DISTANCE_M,
     or None. Radius: the upload's, else the stored row's. A row with another known
     system_address is skipped. A live row wins over a deleted one at any distance; a deleted one
-    only when no live row matches."""
+    only when no live row matches.
+    Details: docs/code.md#matching
+    """
     if body.id is None or material.id is None:
         return None
 
