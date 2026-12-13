@@ -69,6 +69,8 @@ from rs_core import database                             # noqa: E402
 from rs_core import spotcard                             # noqa: E402
 from rs_core import spotmark                             # noqa: E402
 from rs_core import upload                               # noqa: E402
+from rs_core import cards                                # noqa: E402
+from rs_core import team                                 # noqa: E402
 
 assert database.PATH.startswith(OUT), database.PATH
 logging.getLogger().handlers.clear()
@@ -1185,6 +1187,96 @@ def main():
           not race_errors and None not in revs and len(set(revs)) == len(revs), f"errors {race_errors}, {len(revs)} rows")
 
     # The wrong password above was the 1st; 9 more make FAILS_ALLOWED = 10.
+    # 27. Plugin 8.1.0 on Dan's PC against this server: id, team flag, terrain, depleted_by, deleted flag,
+    # team bookmarks upload marks only, hide list, Reload, upload_data.json version 1 -> one full download.
+    _, key_cara = add_cmdr("Cara")
+    _, key_dan = add_cmdr("Dan")
+    requests.post(url26, json={"access_key": key_cara, "deposits": [entry("E2E T1", 30.0, 40.0, terrain="hills"),
+                                                                     entry("E2E T2", 31.0, 41.0, terrain="flat")]}, timeout=10)
+    saved_paths = database.PATH, upload.UPLOAD_DATA_FILEPATH
+    dan_dir = os.path.join(OUT, "dan")
+    os.makedirs(dan_dir)
+    database.PATH = os.path.join(dan_dir, "rhinospotter.db")
+    upload.UPLOAD_DATA_FILEPATH = pathlib.Path(dan_dir, "upload_data.json")
+    spotcard.save({"system": "E2E Dan", "planet_name": "E2E Dan 1", "commodity": "Monazite", "latitude": 5.0,
+                   "longitude": 6.0, "planet_radius": 2_000_000.0, "rigs": 2, "amount": "High", "density": "High",
+                   "location_index": 1, "marked_at": "2026-12-13T10:00:00+00:00", "commander": "Dan", "terrain": "flat"})
+    log_path = os.path.join(OUT, "upload.log")
+
+    def dan(body):
+        return next((b for b in rs_api.bookmarks() if b["body"] == body), None)
+
+    def server_row(body):
+        with sqlite3.connect(first_db) as conn:
+            return conn.execute("SELECT d.id, d.terrain, d.depleted, c.name FROM deposit d JOIN body b ON b.id = d.body_id "
+                                "LEFT JOIN commander c ON c.id = d.depleted_by_id WHERE b.name = ?", (body,)).fetchone()
+
+    def dan_round(timeout=8):
+        size = len(open(log_path, encoding="utf-8").read())
+        status = plugin_upload(url26, key_dan, fresh=False, timeout=timeout)
+        return status, open(log_path, encoding="utf-8").read()[size:]
+
+    status = plugin_upload(url26, key_dan)
+    t1, t2 = dan("E2E T1"), dan("E2E T2")
+    check("27 Dan (8.1.0) downloads Cara's two: team, server id, the spotter's terrain, commander Cara",
+          bool(t1 and t2) and t1["team"] and t2["team"] and isinstance(t1["server_id"], int)
+          and t1["terrain"] == "hills" and t2["terrain"] == "flat" and t1["commander"] == "Cara",
+          f"{status!r}, {t1 and {k: t1[k] for k in ('team', 'server_id', 'terrain', 'commander')}}")
+    own = dan("E2E Dan 1")
+    check("27 Dan's own bookmark: not team, uploaded with its terrain", own and not own["team"]
+          and server_row("E2E Dan 1")[1] == "flat", str(server_row("E2E Dan 1")))
+    set_bookmark(t1["id"], rigs=9, note="mine", density="Low")
+    _, tail = dan_round()
+    check("27 rigs, note, density edited on a team bookmark: not uploaded (team checksum: marks only)",
+          "Uploading" not in tail, tail[-200:])
+    set_bookmark(t1["id"], depleted_at="2026-12-13T12:00:00+00:00")
+    status, tail = dan_round()
+    check("27 Dan marks the team bookmark T1 depleted: uploaded, server depleted_by Dan",
+          "Uploading 1 bookmarks" in tail and server_row("E2E T1")[2] and server_row("E2E T1")[3] == "Dan",
+          f"{status!r}, {server_row('E2E T1')}")
+    requests.post(url26, json={"access_key": key_cara, "deposits": [
+        entry("E2E T2", 31.0, 41.0, terrain="flat", depleted=True, depleted_at="2026-12-13T12:30:00Z")]}, timeout=10)
+    dan_round()
+    t2 = dan("E2E T2")
+    check("27 Cara marks T2 depleted: Dan's copy depleted, depleted_by Cara",
+          t2 and t2["depleted"] and t2["depleted_by"] == "Cara", str(t2 and (t2["depleted"], t2["depleted_by"])))
+    requests.post(url26, json={"access_key": key_cara, "deposits": [entry("E2E T1", 30.0, 40.0, terrain="flat")]}, timeout=10)
+    dan_round()
+    check("27 the spotter changes T1's terrain to flat: Dan's team copy follows",
+          dan("E2E T1")["terrain"] == "flat", str(dan("E2E T1")["terrain"]))
+    gone = requests.post(admin + f"/deposits/{server_row('E2E T2')[0]}/delete", data={"back": "/deposits"}, auth=auth,
+                         headers=origin, timeout=5, allow_redirects=False).status_code
+    dan_round()
+    t2 = dan("E2E T2")
+    flagged = team.deleted_on_server()
+    check("27 admin deletes T2: Dan's copy stays, flagged deleted on server, listed for removal",
+          gone == 303 and t2 and t2["deleted_on_server"] and [b["body"] for b in flagged] == ["E2E T2"],
+          f"{gone}, {[b['body'] for b in flagged]}")
+    removed = team.remove_deleted()
+    check("27 'Remove bookmarks deleted on server': 1 removed, T1 and Dan's own stay",
+          removed == 1 and dan("E2E T2") is None and dan("E2E T1") and dan("E2E Dan 1"), str(removed))
+    t1 = dan("E2E T1")
+    team.hide(t1["server_id"])
+    cards.delete({"id": t1["id"]})
+    requests.post(url26, json={"access_key": key_cara, "deposits": [entry("E2E T1", 30.0, 40.0, terrain="flat", amount="Low")]},
+                  timeout=10)
+    dan_round()
+    check("27 Dan deletes T1 locally (hide list), Cara changes it: not downloaded again",
+          dan("E2E T1") is None and t1["server_id"] in team.hidden(), str(team.hidden()))
+    upload.UploadCore().reload_team()
+    dan_round()
+    check("27 'Reload team bookmarks': hide list empty, T1 back with its server id",
+          not team.hidden() and dan("E2E T1") and dan("E2E T1")["server_id"] == t1["server_id"], str(team.hidden()))
+    set_bookmark(dan("E2E T1")["id"], server_id=None)
+    data = json.loads(upload.UPLOAD_DATA_FILEPATH.read_text(encoding="utf-8"))
+    data["version"] = 1
+    upload.UPLOAD_DATA_FILEPATH.write_text(json.dumps(data), encoding="utf-8")
+    dan_round()
+    data = json.loads(upload.UPLOAD_DATA_FILEPATH.read_text(encoding="utf-8"))
+    check("27 upload_data.json from 8.0.0 (version 1): downloads from rev 0 once (server id filled again), saved as 2",
+          dan("E2E T1")["server_id"] == t1["server_id"] and data["version"] == 2, str(dan("E2E T1")["server_id"]))
+    database.PATH, upload.UPLOAD_DATA_FILEPATH = saved_paths
+
     guesses = [requests.get(admin + "/", auth=("admin", f"guess-{i:04d}-xxxx"), timeout=5).status_code for i in range(9)]
     locked = requests.get(admin + "/", auth=auth, timeout=5).status_code
     check("26 10 wrong passwords: then 429 even with the right one", guesses == [401] * 9 and locked == 429,
