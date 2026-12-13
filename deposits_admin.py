@@ -182,7 +182,9 @@ def _local(host):
 def start():
     """Admin UI in a daemon thread. Off, with an ERROR line, when ADMIN_PASSWORD is under
     12 characters, ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
-    the upload server runs on."""
+    the upload server runs on.
+    Details: docs/code.md#admin-page
+    """
     if not PASSWORD:
         logger.info('admin UI off: ADMIN_PASSWORD not set in .env')
         return
@@ -265,7 +267,9 @@ def _text(message, status, headers=HEADERS):
 
 @app.middleware('http')
 async def guard(request, call_next):
-    """Password, guess limit, same-origin POSTs, security headers on every answer."""
+    """Password, guess limit, same-origin POSTs, security headers on every answer.
+    Details: docs/code.md#admin-page
+    """
     client = request.client.host if request.client else '?'
     if _locked(client):
         return _text('Too many wrong passwords: wait 10 minutes.', 429)
@@ -468,13 +472,15 @@ def home():
     cards = cards or '<p class="dim">No commanders yet: add one above.</p>'
     trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
     gone_text = f' · {gone} deleted' if gone else ''
+    deposit_counts = (f'<span class="big" id="live">{live}</span>'
+                      f'<span class="dim" id="deleted">{deleted} deleted</span>')
 
     return _page('Control room', f"""
 <div class="banner"><span class="lamp {lamp}" aria-hidden="true"></span><span>{release}</span>
 <span class="mono dim" style="margin-left:auto">version {_e(deposits_update.VERSION)}</span></div>
 <div class="cards" aria-label="Status">
-<div class="card stat"><span class="label">Deposits</span><span class="big" id="live">{live}</span>
-<span class="dim" id="deleted">{deleted} deleted</span></div>
+<div class="card stat"><span class="label">Deposits</span>
+{deposit_counts}</div>
 <div class="card stat"><span class="label">Newest upload</span>{when}</div>
 <div class="card stat"><span class="label">Database</span>
 <span class="big">{size_mb:.1f}<small class="dim"> MB</small></span>
