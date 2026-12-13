@@ -228,12 +228,13 @@ def main():
           f'action="/commanders/{bravo}/delete"' in home and "not deleted" in page and still == 200, f"{wrong}, {still}")
     status, _ = call(ADMIN + f"/commanders/{bravo}/delete", form={"confirm": names["Bravo"]}, headers=BROWSER)
     dead, _ = submit(keys["Bravo"], [])
+    enable_deleted, _ = call(ADMIN + f"/commanders/{bravo}/active", form={"active": 1}, headers=BROWSER)
     _, home = call(ADMIN + "/", headers=AUTH)
     submit(keys["Alpha"], [deposit("A", 10.0, 20.0, depleted=True, depleted_at="2026-12-13T13:00:00Z")])
     submit(keys["Bravo"], [])
     mine, _ = download(keys["Charlie"])
-    check("23 delete Bravo with the name: key 401, gone from the commander list, deposits keep their names",
-          status in (200, 303) and dead == 401 and names["Bravo"] not in home
+    check("23 delete Bravo with the name: key 401, enable on the deleted one 404, gone from the list, deposits keep names",
+          status in (200, 303) and dead == 401 and enable_deleted == 404 and names["Bravo"] not in home
           and mine.get(f"E2E Req {RUN} A", {}).get("spotted_by") == names["Alpha"], f"{status}, key {dead}")
     status, new_key = add_commander(names["Bravo"])
     old, _ = submit(keys["Bravo"], [])

@@ -30,7 +30,7 @@ Output: `e2e/out/requests-<timestamp>/report.txt`, one line per request with the
 - depleted_by: not the commander who set the mark; still sent after mined again.
 - id missing in the download; `features: ["deleted"]` does not list a deleted deposit with `deleted: true`
   and its position; a plugin without the feature gets it.
-- Commander delete: done without the name typed; the old key or token still works; the commander still
+- Commander delete: done without the name typed; a deleted commander enabled again by a POST; the old key or token still works; the commander still
   listed; their deposits lose `spotted_by`; added again, the old key works or the new one does not.
 
 ## What it does not cover

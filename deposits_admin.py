@@ -255,7 +255,7 @@ def add_commander(name: str = fastapi.Form('')):
 def set_active(commander_id: int, active: int = fastapi.Form(...)):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = session.get(deposits_orm.Commander, commander_id)
-        if commander is None:
+        if commander is None or commander.deleted_time is not None:
             raise fastapi.HTTPException(404)
         commander.active = bool(active)
         session.commit()
@@ -283,7 +283,7 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
         raise fastapi.HTTPException(400)
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = session.get(deposits_orm.Commander, commander_id)
-        if commander is None:
+        if commander is None or commander.deleted_time is not None:
             raise fastapi.HTTPException(404)
         commander.role = role
         session.commit()
