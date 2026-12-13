@@ -43,7 +43,7 @@ BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)
 def backup(keep=BACKUPS_KEPT):
     """Copy the db into backups/ beside it with the sqlite3 backup API (consistent while the
     server writes); the newest `keep` copies stay. Returns the copy's path.
-    Details: docs/code.md#backups
+    Details: docs/code.md#deposits_util
     """
     source = deposits_orm.DB_FILEPATH
     folder = os.path.join(os.path.dirname(os.path.abspath(source)), 'backups')
@@ -164,7 +164,7 @@ def authenticate(session, key, now):
     """(commander, token row or None) for an active commander's upload token or access key;
     (None, None) otherwise. The access key keeps working: plugins before 8.0.0 send nothing
     else.
-    Details: docs/code.md#keys-and-tokens
+    Details: docs/code.md#deposits_util
     """
     UploadToken = deposits_orm.UploadToken
     Commander = deposits_orm.Commander
@@ -244,7 +244,7 @@ def issue_token(session, commander, now):
     the commander's other tokens are deleted (1 row per commander, also for plugins before 8.0.0
     that send the access key every time). Uploads look the token up in its row; the signature is
     for an admin login.
-    Details: docs/code.md#keys-and-tokens
+    Details: docs/code.md#deposits_util
     """
     UploadToken = deposits_orm.UploadToken
     statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
@@ -306,7 +306,7 @@ def find_deposit(session, body, material, latitude, longitude, planet_radius,
     or None. Radius: the upload's, else the stored row's. A row with another known
     system_address is skipped. A live row wins over a deleted one at any distance; a deleted one
     only when no live row matches.
-    Details: docs/code.md#matching
+    Details: docs/code.md#deposits_util
     """
     if body.id is None or material.id is None:
         return None
