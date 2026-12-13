@@ -1,13 +1,15 @@
 # Changelog
 
-## 1.2.0 (not released)
+## 1.2.0
 
 - Terrain (`flat` / `hills`) stored from the spotter's upload, sent in the download; a teammate's is ignored; an upload without it (plugin before 8.1.0) keeps the stored one; another value is stored as none. #2
 - `depleted_by`: the commander who set the Depleted mark; cleared with the mark; sent while the mark is on. #2
 - Download entries carry `id`. A request with `"features": ["deleted"]` gets deleted deposits with `"deleted": true` and their fields; without it they stay out. #1
 - Admin UI: delete a commander (type the name). Key and tokens stop working, the row stays hidden so their deposits keep `spotted_by`; adding the name again brings them back with a new key. `deposits_cli.py list` shows `deleted`.
 - `upgrade` adds `deposit.terrain`, `deposit.depleted_by_id`, `commander.deleted_time`.
-- E2E `e2e/requests_e2e.py` 27/27; `e2e/deposits_server_e2e.py` (plugin 8.0.0) 141/141.
+- Admin UI: enable/disable and role refuse a deleted commander (404).
+- Works with RhinoSpotter 8.1.0 (team flag, deleted flag, hide list) and with older plugins (no `features`: deleted deposits left out; no `terrain`: stored one kept).
+- E2E `e2e/requests_e2e.py` 27/27; `e2e/deposits_server_e2e.py` 153/153 (check 27: plugin 8.1.0).
 
 ## 1.1.0
 
