@@ -24,77 +24,107 @@ import deposits_orm
 
 # Same body + material within this distance is the same deposit. m; the plugin's bookmark radius.
 MATCH_DISTANCE_M = 100.0
-# Without a planet radius on either side: same deposit only at the same lat/lon to this many decimals
-# (the plugin sends 6).
+
+# Without a planet radius on either side: same deposit only at the same lat/lon
+# to this many decimals (the plugin sends 6).
 MATCH_DECIMALS = 4
 
 
-# Serialises writes (uploads, admin UI): next_rev() reads max(rev), two writers must not both get the same one.
+# Serialises writes (uploads, admin UI): next_rev() reads max(rev),
+# two writers must not both get the same one.
 WRITE_LOCK = threading.Lock()
 
-BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)      # newest copies kept in backups/ beside the db; 14 d at one a day
+# Newest copies kept in backups/ beside the db; 14 d at one a day.
+BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)
 
 
 ### FUNCTIONS ###
 
 def backup(keep=BACKUPS_KEPT):
-    """Copy the db into backups/ beside it with the sqlite3 backup API (consistent while the server
-    writes); the newest `keep` copies stay. Returns the copy's path."""
+    """Copy the db into backups/ beside it with the sqlite3 backup API (consistent while the
+    server writes); the newest `keep` copies stay. Returns the copy's path."""
     source = deposits_orm.DB_FILEPATH
     folder = os.path.join(os.path.dirname(os.path.abspath(source)), 'backups')
     stem = os.path.splitext(os.path.basename(source))[0]
-    os.makedirs(folder, mode=0o700, exist_ok=True)       # copies hold every access key; mode ignored on Windows
-    target = os.path.join(folder, f'{stem}-{datetime.datetime.now(datetime.timezone.utc):%Y%m%d-%H%M%S-%f}.db')   # UTC: sorts by time across DST
-    with contextlib.closing(sqlite3.connect(source)) as src, contextlib.closing(sqlite3.connect(target)) as dst:
+
+    # Copies hold every access key; mode ignored on Windows.
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+
+    # UTC: sorts by time across DST.
+    stamp = f'{datetime.datetime.now(datetime.timezone.utc):%Y%m%d-%H%M%S-%f}'
+    target = os.path.join(folder, f'{stem}-{stamp}.db')
+
+    with contextlib.closing(sqlite3.connect(source)) as src, \
+            contextlib.closing(sqlite3.connect(target)) as dst:
         src.backup(dst)
+
     os.chmod(target, 0o600)
+
     copies = sorted(n for n in os.listdir(folder) if n.startswith(stem + '-') and n.endswith('.db'))
     for name in copies[:-keep]:
         try:
             os.remove(os.path.join(folder, name))
-        except OSError as exc:                  # locked on Windows: the new copy is made, the old one stays
+        except OSError as exc:
+            # Locked on Windows: the new copy is made, the old one stays.
             print(f'backup: {name} not removed: {exc}', file=sys.stderr)
+
     return target
 
 
 def get_or_add(session, model, name):
     """The `model` row named `name`, added to the session when missing."""
     obj = lookup(session, model, name)
+
     if obj is None:
         obj = model(name=name)
         session.add(obj)
         session.flush()
         session.info['lookup'][(model, name)] = obj
+
     return obj
 
 
 def lookup(session, model, name):
-    """The `model` row named `name`, or None (also for name None). Cached in session.info for the
-    session's life: a 50-entry batch asks the same few names 300 times."""
+    """The `model` row named `name`, or None (also for name None). Cached in session.info for
+    the session's life: a 50-entry batch asks the same few names 300 times."""
     if name is None:
         return None
+
     cache = session.info.setdefault('lookup', {})
+
     if (model, name) not in cache:
-        cache[(model, name)] = session.scalars(sa.select(model).where(model.name == name)).one_or_none()
+        statement = sa.select(model).where(model.name == name)
+        cache[(model, name)] = session.scalars(statement).one_or_none()
+
     return cache[(model, name)]
 
 
 def add_commander(session, name, role='user', trial_until=None):
-    """New active commander with a fresh 64-hex (256-bit) access key, `role` (deposits_orm.ROLES) and
-    `trial_until` (naive UTC, deposits_orm.TRIAL_OPEN or None). A deleted commander of that name comes back
-    with a new key and their deposits. Raises ValueError when the name exists and is not deleted."""
+    """New active commander with a fresh 64-hex (256-bit) access key, `role` (deposits_orm.ROLES)
+    and `trial_until` (naive UTC, deposits_orm.TRIAL_OPEN or None). A deleted commander of that
+    name comes back with a new key and their deposits.
+    Raises ValueError when the name exists and is not deleted."""
     old = lookup(session, deposits_orm.Commander, name)
+
     if old is not None and old.deleted_time is None:
         raise ValueError(f'commander "{name}" exists')
+
     if old is not None:
-        old.access_key, old.active, old.role, old.deleted_time = secrets.token_hex(32), True, role, None
+        old.access_key = secrets.token_hex(32)
+        old.active = True
+        old.role = role
+        old.deleted_time = None
         old.trial_until = trial_until
         return old
-    commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True, role=role,
-                                       trial_until=trial_until)
+
+    commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True,
+                                       role=role, trial_until=trial_until)
     session.add(commander)
     session.flush()
-    session.info['lookup'][(deposits_orm.Commander, name)] = commander       # lookup() above cached None
+
+    # lookup() above cached None.
+    session.info['lookup'][(deposits_orm.Commander, name)] = commander
+
     return commander
 
 
@@ -104,41 +134,61 @@ def on_trial(commander, now):
 
 
 def trial_end(until):
-    """When the team download opens for a trial ending `until` (naive UTC, not None): 'when you allow it' or 'from <date> UTC'."""
-    return 'when you allow it' if until == deposits_orm.TRIAL_OPEN else f'from {until:%Y-%m-%d %H:%M} UTC'
+    """When the team download opens for a trial ending `until` (naive UTC, not None):
+    'when you allow it' or 'from <date> UTC'."""
+    if until == deposits_orm.TRIAL_OPEN:
+        return 'when you allow it'
+
+    return f'from {until:%Y-%m-%d %H:%M} UTC'
 
 
-TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)        # upload token lifetime, d; then the plugin sends the access key once for a new one
+# Upload token lifetime, d; then the plugin sends the access key once for a new one.
+TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)
 
 
 def delete_commander(session, commander, now):
-    """Admin delete: key replaced by one never shown, tokens removed, inactive, hidden. The row stays:
-    its deposits keep `spotted_by` / `depleted_by`."""
-    commander.access_key, commander.active, commander.deleted_time = secrets.token_hex(32), False, now
-    session.execute(sa.delete(deposits_orm.UploadToken).where(deposits_orm.UploadToken.commander_id == commander.id))
+    """Admin delete: key replaced by one never shown, tokens removed, inactive, hidden.
+    The row stays: its deposits keep `spotted_by` / `depleted_by`."""
+    commander.access_key = secrets.token_hex(32)
+    commander.active = False
+    commander.deleted_time = now
+
+    UploadToken = deposits_orm.UploadToken
+    statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
+    session.execute(statement)
 
 
 def authenticate(session, key, now):
-    """(commander, token row or None) for an active commander's upload token or access key; (None, None)
-    otherwise. The access key keeps working: plugins before 8.0.0 send nothing else."""
-    token = session.scalars(sa.select(deposits_orm.UploadToken)
-                            .where(deposits_orm.UploadToken.token == key)).one_or_none()
+    """(commander, token row or None) for an active commander's upload token or access key;
+    (None, None) otherwise. The access key keeps working: plugins before 8.0.0 send nothing
+    else."""
+    UploadToken = deposits_orm.UploadToken
+    Commander = deposits_orm.Commander
+
+    statement = sa.select(UploadToken).where(UploadToken.token == key)
+    token = session.scalars(statement).one_or_none()
+
     if token is not None and token.expires > now and token.commander.active:
         return token.commander, token
-    commander = session.scalars(sa.select(deposits_orm.Commander)
-                                .where(deposits_orm.Commander.access_key == key)).one_or_none()
+
+    statement = sa.select(Commander).where(Commander.access_key == key)
+    commander = session.scalars(statement).one_or_none()
+
     if commander is not None and commander.active:
         return commander, None
+
     return None, None
 
 
 def _secret(session):
     """HMAC key for tokens: setting 'token_secret', 32 random bytes made on first use."""
     row = session.get(deposits_orm.Setting, 'token_secret')
+
     if row is None:
         row = deposits_orm.Setting(name='token_secret', value=secrets.token_hex(32))
         session.add(row)
         session.flush()
+
     return bytes.fromhex(row.value)
 
 
@@ -146,40 +196,59 @@ def _b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
 
 
+def _signature(session, payload):
+    """base64url HMAC-SHA256 of `payload` (str) with _secret()."""
+    digest = hmac.new(_secret(session), payload.encode(), hashlib.sha256).digest()
+    return _b64(digest)
+
+
 def sign_token(session, name, role, expires):
-    """'<payload>.<signature>': base64url JSON {"name", "role", "exp" (unix s), "n" (nonce)} and its
-    HMAC-SHA256 with _secret(), both base64url without padding."""
-    payload = _b64(json.dumps({'name': name, 'role': role, 'exp': int(expires.replace(tzinfo=datetime.timezone.utc).timestamp()),
-                               'n': secrets.token_hex(8)}, separators=(',', ':')).encode())
-    return f'{payload}.{_b64(hmac.new(_secret(session), payload.encode(), hashlib.sha256).digest())}'
+    """'<payload>.<signature>': base64url JSON {"name", "role", "exp" (unix s), "n" (nonce)}
+    and its HMAC-SHA256 with _secret(), both base64url without padding."""
+    exp = int(expires.replace(tzinfo=datetime.timezone.utc).timestamp())
+    data = {'name': name, 'role': role, 'exp': exp, 'n': secrets.token_hex(8)}
+    payload = _b64(json.dumps(data, separators=(',', ':')).encode())
+
+    return f'{payload}.{_signature(session, payload)}'
 
 
 def read_token(session, token, now):
     """The payload dict of a token sign_token() made, signature right and not expired; else None.
     Name and role are those at issue time: check the commander row for the current ones."""
     payload, _, signature = (token or '').partition('.')
-    expected = _b64(hmac.new(_secret(session), payload.encode(), hashlib.sha256).digest())
+    expected = _signature(session, payload)
+
     if not payload or not hmac.compare_digest(signature.encode(), expected.encode()):
         return None
+
     try:
         data = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
     except ValueError:
         return None
+
     if not isinstance(data, dict) or not isinstance(data.get('exp'), int):
         return None
-    return data if data['exp'] > now.replace(tzinfo=datetime.timezone.utc).timestamp() else None
+
+    if data['exp'] <= now.replace(tzinfo=datetime.timezone.utc).timestamp():
+        return None
+
+    return data
 
 
 def issue_token(session, commander, now):
-    """New upload token for `commander`, valid TOKEN_DAYS, signed with name and role (sign_token); the
-    commander's other tokens are deleted (1 row per commander, also for plugins before 8.0.0 that send
-    the access key every time). Uploads look the token up in its row; the signature is for an admin login."""
-    session.execute(sa.delete(deposits_orm.UploadToken)
-                    .where(deposits_orm.UploadToken.commander_id == commander.id))
+    """New upload token for `commander`, valid TOKEN_DAYS, signed with name and role (sign_token);
+    the commander's other tokens are deleted (1 row per commander, also for plugins before 8.0.0
+    that send the access key every time). Uploads look the token up in its row; the signature is
+    for an admin login."""
+    UploadToken = deposits_orm.UploadToken
+    statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
+    session.execute(statement)
+
     expires = now + datetime.timedelta(days=TOKEN_DAYS)
-    token = deposits_orm.UploadToken(commander_id=commander.id, expires=expires,
-                                     token=sign_token(session, commander.name, commander.role, expires))
+    signed = sign_token(session, commander.name, commander.role, expires)
+    token = UploadToken(commander_id=commander.id, expires=expires, token=signed)
     session.add(token)
+
     return token
 
 
@@ -188,6 +257,7 @@ def surface_distance(radius, lat1, lon1, lat2, lon2):
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp, dl = p2 - p1, math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+
     return 2 * radius * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
@@ -195,43 +265,67 @@ def same_spot(radius, lat1, lon1, lat2, lon2):
     """Within MATCH_DISTANCE_M; without a radius, the same lat/lon to MATCH_DECIMALS."""
     if radius:
         return surface_distance(radius, lat1, lon1, lat2, lon2) <= MATCH_DISTANCE_M
-    return (round(lat1, MATCH_DECIMALS), round(lon1, MATCH_DECIMALS)) == \
-           (round(lat2, MATCH_DECIMALS), round(lon2, MATCH_DECIMALS))
+
+    first = (round(lat1, MATCH_DECIMALS), round(lon1, MATCH_DECIMALS))
+    second = (round(lat2, MATCH_DECIMALS), round(lon2, MATCH_DECIMALS))
+
+    return first == second
 
 
-def find_deposit(session, body, material, latitude, longitude, planet_radius, system_address=None):
-    """The stored deposit on `body` with `material` nearest to lat/lon within MATCH_DISTANCE_M, or None.
-    Radius: the upload's, else the stored row's. A row with another known system_address is skipped.
-    A live row wins over a deleted one at any distance; a deleted one only when no live row matches."""
+def _metres_to(row, latitude, longitude, planet_radius, system_address):
+    """Distance in m from lat/lon to a stored deposit row when it matches, else None.
+    Radius: the upload's, else the row's; without either, 0.0 at the same lat/lon to
+    MATCH_DECIMALS. A row with another known system_address never matches."""
+    if row.latitude is None or row.longitude is None:
+        return None
+
+    if None not in (system_address, row.system_address) and system_address != row.system_address:
+        return None
+
+    radius = planet_radius or row.planet_radius
+
+    if radius:
+        metres = surface_distance(radius, latitude, longitude, row.latitude, row.longitude)
+        return metres if metres <= MATCH_DISTANCE_M else None
+
+    if same_spot(None, latitude, longitude, row.latitude, row.longitude):
+        return 0.0
+
+    return None
+
+
+def find_deposit(session, body, material, latitude, longitude, planet_radius,
+                 system_address=None):
+    """The stored deposit on `body` with `material` nearest to lat/lon within MATCH_DISTANCE_M,
+    or None. Radius: the upload's, else the stored row's. A row with another known
+    system_address is skipped. A live row wins over a deleted one at any distance; a deleted one
+    only when no live row matches."""
     if body.id is None or material.id is None:
         return None
-    rows = session.scalars(sa.select(deposits_orm.Deposit)
-                           .where(deposits_orm.Deposit.body_id == body.id,
-                                  deposits_orm.Deposit.material_id == material.id)).all()
+
+    Deposit = deposits_orm.Deposit
+    statement = sa.select(Deposit).where(Deposit.body_id == body.id,
+                                         Deposit.material_id == material.id)
+    rows = session.scalars(statement).all()
+
     best, best_m = None, None
     for row in rows:
-        if row.latitude is None or row.longitude is None:
+        metres = _metres_to(row, latitude, longitude, planet_radius, system_address)
+        if metres is None:
             continue
-        if None not in (system_address, row.system_address) and system_address != row.system_address:
-            continue
-        radius = planet_radius or row.planet_radius
-        if radius:
-            metres = surface_distance(radius, latitude, longitude, row.latitude, row.longitude)
-            if metres > MATCH_DISTANCE_M:
-                continue
-        elif same_spot(None, latitude, longitude, row.latitude, row.longitude):
-            metres = 0.0
-        else:
-            continue
+
         rank = (row.deleted_time is not None, metres)
         if best is None or rank < best_m:
             best, best_m = row, rank
+
     return best
 
 
 def top_rev(session):
     """max(deposit.rev), 0 for none."""
-    return session.scalar(sa.select(sa.func.max(deposits_orm.Deposit.rev))) or 0
+    statement = sa.select(sa.func.max(deposits_orm.Deposit.rev))
+
+    return session.scalar(statement) or 0
 
 
 def next_rev(session):
