@@ -7,14 +7,20 @@ Admin commands for the deposits server db (DEPOSITS_DB, default ed_deposits.db b
     python deposits_cli.py list             commanders, active flag, role, first 4 characters of each key
     python deposits_cli.py disable NAME     key refused from now on (401)
     python deposits_cli.py backup           copy the db into backups/ now (the server does it daily)
+    python deposits_cli.py import FILE [--check]  deposits from a JSON list of /submit entries; --check stores nothing
 """
 import argparse
+import collections
 import datetime
+import json
 import os
 import sys
+import urllib.error
+import urllib.request
 
 import sqlalchemy as sa
 
+import deposits_config
 import deposits_orm
 import deposits_util
 
@@ -120,6 +126,67 @@ def disable(name):
         print(f'{name} disabled')
 
 
+def _server_up():
+    """Whether a server answers /health on HOST:PORT from .env (0.0.0.0 asked on 127.0.0.1), any status."""
+    host = deposits_config.get('HOST', '127.0.0.1')
+    host = '127.0.0.1' if host in ('0.0.0.0', '::') else f'[{host}]' if ':' in host else host
+    try:
+        with urllib.request.urlopen(f"http://{host}:{deposits_config.get('PORT', 9000)}/health", timeout=2):
+            return True
+    except urllib.error.HTTPError:          # 503 under load, 502 from a proxy: a server is there
+        return True
+    except OSError:
+        return False
+
+
+def import_file(path, check=False):
+    """Deposits from `path`, a JSON list of /submit entries with "commander" = spotter, through the
+    upload's checks and 100 m matching (deposits_server.clean_entry, store); one transaction. Missing
+    commanders are added and their keys printed. `check`: counts only, rolled back, no backup."""
+    sys.stdout.reconfigure(errors='replace')     # a name the console cannot show must not lose the keys after commit
+    if _server_up():
+        sys.exit('The server is running: stop it first (two writers would number rev twice).')
+    try:
+        with open(path, encoding='utf-8') as f:
+            entries = json.load(f)
+    except (OSError, ValueError) as exc:
+        sys.exit(f'{path}: {exc}')
+    if not isinstance(entries, list):
+        sys.exit(f'{path}: not a JSON list of deposits')
+    import deposits_server                               # FastAPI app built on import: only this command needs it
+    if not check:
+        print(f'Backup: {deposits_util.backup()}')
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    counts, added, inactive = collections.Counter(), [], {}
+    with deposits_orm.SessionFactory() as session:
+        for index, entry in enumerate(entries):
+            fields, reason = deposits_server.clean_entry(entry)
+            name = entry.get('commander') if isinstance(entry, dict) else None
+            if fields is not None and not deposits_server._name(name):
+                fields, reason = None, 'commander not a name'
+            if fields is None:
+                counts['skipped'] += 1
+                print(f'entry {index} skipped: {reason}')
+                continue
+            commander = deposits_util.lookup(session, deposits_orm.Commander, name.strip())
+            if commander is None:
+                commander = deposits_util.add_commander(session, name.strip())
+                added.append(commander)
+            elif commander.deleted_time or not commander.active:
+                inactive[commander.name] = 'deleted' if commander.deleted_time else 'disabled'
+            counts[deposits_server.store(session, commander, fields, now)] += 1
+        if check:
+            session.rollback()
+        else:
+            session.commit()
+    print(f"{'Would store' if check else 'Stored'}: {counts['new']} new, {counts['changed']} changed, "
+          f"{counts['same']} same, {counts['skipped']} skipped, of {len(entries)}")
+    for commander in added:
+        print(f"{'Would add' if check else 'Added'} {commander.name}" + ('' if check else f': {commander.access_key}'))
+    for name, state in inactive.items():
+        print(f'Note: {name} is {state}; their deposits are stored under that name')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Deposits server admin')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -131,6 +198,9 @@ def main(argv=None):
     commands.add_parser('list')
     commands.add_parser('disable').add_argument('name')
     commands.add_parser('backup')
+    importing = commands.add_parser('import')
+    importing.add_argument('file')
+    importing.add_argument('--check', action='store_true')
     args = parser.parse_args(argv)
     if args.command == 'init':
         init(args.force)
@@ -146,6 +216,10 @@ def main(argv=None):
         if not os.path.exists(deposits_orm.DB_FILEPATH):
             sys.exit(f'{deposits_orm.DB_FILEPATH} not found.')
         print(f'Backup: {deposits_util.backup()}')
+    elif args.command == 'import':
+        if not os.path.exists(deposits_orm.DB_FILEPATH):
+            sys.exit(f'{deposits_orm.DB_FILEPATH} not found. Use "init" for a new db.')
+        import_file(args.file, args.check)
 
 
 if __name__ == '__main__':

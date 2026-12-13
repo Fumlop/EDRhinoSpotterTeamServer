@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+- Migration: `deposits_cli.py import FILE [--check]` takes a JSON list of deposits (the `/submit` entry format, `commander` = spotter) through the upload's checks and 100 m matching, in one transaction. Missing commanders are added and their keys printed; a disabled or deleted spotter stays so, with a note; upload limits (250 a day, 120 a minute) do not apply; bad entries are skipped with their number and reason; counts at the end; the same file again changes nothing. `--check` writes nothing. Backs up first; refuses while the server answers on `PORT`.
+- Backups start with uvicorn, not when `deposits_server` is imported (a CLI import made a backup before).
+- README: Porting your own data (import, `/submit`, SQL + `upgrade`) and the database schema.
+- E2E: `e2e/import_e2e.py` 10/10 (premise `e2e/import.md`).
+
 ## 1.3.0
 
 - Admin UI redesigned (dark "control room"): side bar (Control room, Commanders, Deposits, Backups), status cards, one card per commander, systems as folding lines with their materials, delete confirmations behind "Delete...". Still server-rendered, no script, no fonts or files from outside (CSP unchanged); works at phone width.

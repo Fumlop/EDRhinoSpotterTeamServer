@@ -48,8 +48,6 @@ def _backups():
             time.sleep(3600)
 
 
-threading.Thread(target=_backups, name='backup', daemon=True).start()
-
 UPDATE_CHECK_DAYS = deposits_config.get('UPDATE_CHECK_DAYS', 7)
 
 
@@ -70,10 +68,11 @@ def _update_check():
 
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
-    """uvicorn start: server.pid (read by deposits_update.py apply), update check, admin UI when ADMIN_PASSWORD
-    is set. Not on import: deposits_cli and tests import this module."""
+    """uvicorn start: server.pid (read by deposits_update.py apply), backups, update check, admin UI when
+    ADMIN_PASSWORD is set. Not on import: deposits_cli import and tests import this module."""
     with open(deposits_update.PID_FILE, 'w', encoding='utf-8') as pid:
         pid.write(str(os.getpid()))
+    threading.Thread(target=_backups, name='backup', daemon=True).start()
     threading.Thread(target=_update_check, name='update-check', daemon=True).start()
     deposits_admin.start()
     yield
