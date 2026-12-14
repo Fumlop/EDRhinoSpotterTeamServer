@@ -101,12 +101,89 @@ def lookup(session, model, name):
     return cache[(model, name)]
 
 
+def get_system(session, name, address):
+    """The System row for an upload of `name` with journal SystemAddress `address` (None: not
+    sent), added when missing. By address when sent, else the oldest row of that name; with an
+    address not stored yet, the oldest row of that name without one (the caller fills it), else a
+    new row: same-named systems get one row each."""
+    System = deposits_orm.System
+    cache = session.info.setdefault('lookup', {})
+    key = (System, name, address)
+
+    if key in cache:
+        return cache[key]
+
+    system = None
+    if address is not None:
+        statement = sa.select(System).where(System.address == address)
+        system = session.scalars(statement).first()
+
+    if system is None:
+        statement = sa.select(System).where(System.name == name).order_by(System.id)
+        if address is not None:
+            statement = statement.where(System.address.is_(None))
+        system = session.scalars(statement).first()
+
+    if system is None:
+        system = System(name=name)
+        session.add(system)
+
+    session.flush()
+    cache[key] = system
+
+    return system
+
+
+def get_body(session, system, name, journal_id):
+    """The Body row of `system` for an upload of `name` with journal BodyID `journal_id` (None:
+    not sent), added when missing. By journal_id when sent, else the oldest row of that name in
+    `system` (with a journal_id sent: one without a journal_id; the caller fills it); then a row
+    of that name without a system (upgrade left it unused), which joins `system`."""
+    Body = deposits_orm.Body
+    cache = session.info.setdefault('lookup', {})
+    key = (Body, system.id, name, journal_id)
+
+    if key in cache:
+        return cache[key]
+
+    body = None
+    if journal_id is not None:
+        statement = sa.select(Body).where(Body.system_id == system.id,
+                                          Body.journal_id == journal_id)
+        body = session.scalars(statement).first()
+
+    unkeyed = Body.journal_id.is_(None) if journal_id is not None else sa.true()
+    if body is None:
+        statement = (sa.select(Body).where(Body.name == name, Body.system_id == system.id, unkeyed)
+                     .order_by(Body.id))
+        body = session.scalars(statement).first()
+
+    if body is None:
+        statement = (sa.select(Body).where(Body.name == name, Body.system_id.is_(None), unkeyed)
+                     .order_by(Body.id))
+        body = session.scalars(statement).first()
+
+    if body is None:
+        body = Body(name=name)
+        session.add(body)
+
+    body.system = system
+    session.flush()
+    cache[key] = body
+
+    return body
+
+
 def add_commander(session, name, role='user', trial_until=None):
     """New active commander with a fresh 64-hex (256-bit) access key, `role` (deposits_orm.ROLES)
     and `trial_until` (naive UTC, deposits_orm.TRIAL_OPEN or None). A deleted commander of that
     name comes back with a new key and their deposits.
-    Raises ValueError when the name exists and is not deleted."""
+    Raises ValueError when the name exists and is not deleted, or `role` is not in ROLES."""
     old = lookup(session, deposits_orm.Commander, name)
+    role = lookup(session, deposits_orm.Role, role)
+
+    if role is None:
+        raise ValueError(f'role not one of {", ".join(deposits_orm.ROLES)}')
 
     if old is not None and old.deleted_time is None:
         raise ValueError(f'commander "{name}" exists')
@@ -251,7 +328,7 @@ def issue_token(session, commander, now):
     session.execute(statement)
 
     expires = now + datetime.timedelta(days=TOKEN_DAYS)
-    signed = sign_token(session, commander.name, commander.role, expires)
+    signed = sign_token(session, commander.name, commander.role.name, expires)
     token = UploadToken(commander_id=commander.id, expires=expires, token=signed)
     session.add(token)
 
@@ -278,14 +355,11 @@ def same_spot(radius, lat1, lon1, lat2, lon2):
     return first == second
 
 
-def _metres_to(row, latitude, longitude, planet_radius, system_address):
+def _metres_to(row, latitude, longitude, planet_radius):
     """Distance in m from lat/lon to a stored deposit row when it matches, else None.
     Radius: the upload's, else the row's; without either, 0.0 at the same lat/lon to
-    MATCH_DECIMALS. A row with another known system_address never matches."""
+    MATCH_DECIMALS."""
     if row.latitude is None or row.longitude is None:
-        return None
-
-    if None not in (system_address, row.system_address) and system_address != row.system_address:
         return None
 
     radius = planet_radius or row.planet_radius
@@ -300,25 +374,34 @@ def _metres_to(row, latitude, longitude, planet_radius, system_address):
     return None
 
 
-def find_deposit(session, body, material, latitude, longitude, planet_radius,
-                 system_address=None):
-    """The stored deposit on `body` with `material` nearest to lat/lon within MATCH_DISTANCE_M,
-    or None. Radius: the upload's, else the stored row's. A row with another known
-    system_address is skipped. A live row wins over a deleted one at any distance; a deleted one
-    only when no live row matches.
+def same_named_bodies(session, system_name, body_name):
+    """Body rows named `body_name` in every system row named `system_name`: an upload without
+    system_address may be any of same-named systems."""
+    System, Body = deposits_orm.System, deposits_orm.Body
+    systems = sa.select(System.id).where(System.name == system_name)
+    statement = sa.select(Body).where(Body.name == body_name, Body.system_id.in_(systems))
+
+    return session.scalars(statement).all()
+
+
+def find_deposit(session, bodies, material, latitude, longitude, planet_radius):
+    """The stored deposit on one of `bodies` with `material` nearest to lat/lon within
+    MATCH_DISTANCE_M, or None. Radius: the upload's, else the stored row's. Same-named systems
+    have their own body rows (get_body), so they never match. A live row wins over a deleted one
+    at any distance; a deleted one only when no live row matches.
     Details: docs/code.md#deposits_util
     """
-    if body.id is None or material.id is None:
+    if material.id is None or not bodies:
         return None
 
     Deposit = deposits_orm.Deposit
-    statement = sa.select(Deposit).where(Deposit.body_id == body.id,
+    statement = sa.select(Deposit).where(Deposit.body_id.in_([body.id for body in bodies]),
                                          Deposit.material_id == material.id)
     rows = session.scalars(statement).all()
 
     best, best_m = None, None
     for row in rows:
-        metres = _metres_to(row, latitude, longitude, planet_radius, system_address)
+        metres = _metres_to(row, latitude, longitude, planet_radius)
         if metres is None:
             continue
 

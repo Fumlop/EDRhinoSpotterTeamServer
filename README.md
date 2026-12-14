@@ -5,7 +5,8 @@ RhinoSpotter sends the deposits they find here, and gets everyone else's back.
 There is no global server: each team runs its own, on a home PC, a Raspberry Pi
 or a VPS.
 
-Python 3.13 or newer. FastAPI, Uvicorn, SQLAlchemy, SQLite.
+Python 3.13 or newer with SQLite 3.35 or newer (`python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`).
+FastAPI, Uvicorn, SQLAlchemy.
 
 ## Quick start
 
@@ -21,6 +22,9 @@ Python 3.13 or newer. FastAPI, Uvicorn, SQLAlchemy, SQLite.
 5. **Make it reachable over https** (see [Reach it from the internet](#reach-it-from-the-internet)).
 6. **Each commander** enters the server URL and their key in
    EDMC > File > Settings > RhinoSpotter. That is all on their side.
+   The URL ends in `/submit`: `https://deposits.example.org/submit`; a test on the
+   server PC itself: `http://127.0.0.1:9000/submit`. Without `/submit` the server
+   log shows `"POST / HTTP/1.1" 404 Not Found`.
 
 ## The admin page
 
@@ -69,7 +73,9 @@ Undo: restore a backup.
 ## Reach it from the internet
 
 RhinoSpotter only sends to `https://` addresses (plain `http://` only to
-localhost). Put an https proxy in front of port 9000: Caddy, nginx, or a
+localhost). Uvicorn itself speaks plain http: an `https://` URL straight to port
+9000 shows `WARNING: Invalid HTTP request received.` in the server log. Put an
+https proxy in front of port 9000: Caddy, nginx, or a
 [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) (no port
 forwarding, works with a dynamic IP, hides your IP, TLS and DDoS protection
 included, free with your own domain).
@@ -149,7 +155,7 @@ Windows: `.venv\Scripts\python.exe` in place of `python`.
 | `python deposits_cli.py add "CMDR Name" [--admin]` | New commander (role user, or admin), prints the key |
 | `python deposits_cli.py list` | All commanders: active, disabled or deleted, role, first 4 characters of the key, trial end |
 | `python deposits_cli.py disable "CMDR Name"` | That key is refused from now on |
-| `python deposits_cli.py upgrade` | Adds the columns a newer release needs (`install` and `update` run it) |
+| `python deposits_cli.py upgrade` | Brings an older database to this release, backup first (`install` and `update` run it); [docs/MIGRATION.md](docs/MIGRATION.md) |
 | `python deposits_cli.py backup` | Copies the database into `backups/` now |
 | `python deposits_cli.py import FILE [--check]` | Deposits from a JSON file (see [Porting your own data](#porting-your-own-data-into-this-server)); `--check` writes nothing |
 
@@ -165,9 +171,12 @@ access key; that still works.
 ## What the server stores
 
 - One row per deposit. An upload on the same body, same material, within
-  100 m of a stored deposit updates that row. When both carry a
-  `system_address` and they differ, it is another deposit (same-named system).
-  A missing `system_address` is filled by the first upload that has one.
+  100 m of a stored deposit updates that row.
+- Systems are kept by `system_address`, bodies by system + `body_id` (the
+  journal's `BodyID`, RhinoSpotter 8.1.1+); without them, by name. Two systems
+  of the same name with different addresses are two systems, each with its own
+  bodies. A missing `system_address` or `body_id` is filled by the first upload
+  that has one.
 - The first commander to upload a deposit is its spotter. Only the spotter's
   uploads change rigs, density, terrain (`flat` / `hills`) and location number;
   the position never moves. An upload without `terrain` (plugin before 8.1.0)
@@ -255,6 +264,7 @@ Each entry:
 | `depleted_at`, `marked_at` | yes | ISO 8601, `2025-03-01T18:30:00Z`, or null; not before 2014-12-16 |
 | `planet_radius` | no | m, 1..1e8 |
 | `system_address` | no | the journal's `SystemAddress` |
+| `body_id` | no | the journal's `BodyID`, 0..10000 |
 | `terrain` | no | `flat` or `hills` |
 | `mined_again_at` | no | ISO 8601 |
 | `commander` | for `import` | the spotter's name |
@@ -268,9 +278,12 @@ rows of the same body and material within 100 m (the lowest `id` stays, so rows
 already in the db win) and gives every row without a `rev` one, so plugins
 download them. Rules:
 
-- Names go into `system`, `body`, `material`; a deposit points at their `id`.
-  `amount` (`Depleted`, `Low`, `Medium`, `High`) and `density` (`Low`, `Medium`,
-  `High`) are filled by `init`: look them up by name.
+- Names go into `system` (with its `address` when known), `body` (with its
+  `system_id`), `material`; a deposit points at their `id`. `amount`
+  (`Depleted`, `Low`, `Medium`, `High`), `density` (`Low`, `Medium`, `High`)
+  and `terrain` (`flat`, `hills`) are filled by `init`: look them up by name.
+- `system.name` and `body.name` are not unique: insert a row only when it is
+  missing (`WHERE NOT EXISTS`, below).
 - `commander_id` is the spotter: add commanders first (admin page or
   `deposits_cli.py add`), never by SQL, so each gets a real key.
 - Times are naive UTC text: `2025-03-01 18:30:00.000000`.
@@ -279,19 +292,21 @@ download them. Rules:
 Example, one deposit (tested: inserted twice 33 m apart, `upgrade` keeps one):
 
 ```sql
-INSERT OR IGNORE INTO system (name) VALUES ('Aramo');
-INSERT OR IGNORE INTO body (name) VALUES ('Aramo AB 1 a');
+INSERT INTO system (name, address) SELECT 'Aramo', NULL
+    WHERE NOT EXISTS (SELECT 1 FROM system WHERE name = 'Aramo');
+INSERT INTO body (name, system_id) SELECT 'Aramo AB 1 a', (SELECT min(id) FROM system WHERE name = 'Aramo')
+    WHERE NOT EXISTS (SELECT 1 FROM body WHERE name = 'Aramo AB 1 a');
 INSERT OR IGNORE INTO material (name) VALUES ('Monazite');
 INSERT INTO deposit (system_id, body_id, material_id, location, latitude, longitude, planet_radius,
-                     system_address, density_id, amount_id, depleted, rigs, terrain, commander_id,
+                     density_id, amount_id, depleted, rigs, terrain_id, commander_id,
                      marked_time, uploaded_time)
-VALUES ((SELECT id FROM system WHERE name = 'Aramo'),
-        (SELECT id FROM body WHERE name = 'Aramo AB 1 a'),
+VALUES ((SELECT min(id) FROM system WHERE name = 'Aramo'),
+        (SELECT min(id) FROM body WHERE name = 'Aramo AB 1 a'),
         (SELECT id FROM material WHERE name = 'Monazite'),
-        1, 12.1, 40.2, 1800000.0, NULL,
+        1, 12.1, 40.2, 1800000.0,
         (SELECT id FROM density WHERE name = 'Medium'),
         (SELECT id FROM amount WHERE name = 'High'),
-        0, 4, 'hills',
+        0, 4, (SELECT id FROM terrain WHERE name = 'hills'),
         (SELECT id FROM commander WHERE name = 'CMDR Importer'),
         '2025-03-01 18:30:00.000000', '2026-12-13 12:00:00.000000');
 ```
@@ -300,14 +315,20 @@ SQL route checks nothing: a wrong material name or a latitude of 95 goes in as i
 
 ### Database schema
 
-SQLite, as `deposits_cli.py init` creates it (server 1.4.0). Indexes left out.
+SQLite, as `deposits_cli.py init` creates it (server 1.5.0). Indexes left out.
 
 ```sql
-CREATE TABLE system   (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
-CREATE TABLE body     (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
+CREATE TABLE system   (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL,   -- name not unique
+                       address INTEGER UNIQUE);                             -- journal SystemAddress
+CREATE TABLE body     (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL,   -- name not unique
+                       system_id INTEGER REFERENCES system (id),
+                       journal_id INTEGER,                                  -- journal BodyID (upload key body_id)
+                       UNIQUE (system_id, journal_id));
 CREATE TABLE material (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
 CREATE TABLE amount   (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- Depleted, Low, Medium, High
 CREATE TABLE density  (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- Low, Medium, High
+CREATE TABLE terrain  (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- flat, hills
+CREATE TABLE role     (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- user, admin
 CREATE TABLE import_state (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- pending, imported, rejected
 
 CREATE TABLE commander (
@@ -315,7 +336,7 @@ CREATE TABLE commander (
     name         VARCHAR(100) NOT NULL UNIQUE,
     access_key   VARCHAR(64) NOT NULL,           -- 64 hex
     active       BOOLEAN NOT NULL,               -- 0: disabled
-    role         VARCHAR(10) DEFAULT 'user' NOT NULL,   -- user, admin
+    role_id      INTEGER NOT NULL REFERENCES role (id),
     deleted_time DATETIME,                       -- set: deleted, hidden, key replaced
     trial_until  DATETIME                        -- set: upload only until then; 9999-12-31: until allowed
 );
@@ -323,20 +344,19 @@ CREATE TABLE commander (
 CREATE TABLE deposit (
     id               INTEGER PRIMARY KEY,
     system_id        INTEGER REFERENCES system (id),
-    body_id          INTEGER REFERENCES body (id),
+    body_id          INTEGER REFERENCES body (id),   -- the body row, not the journal BodyID
     material_id      INTEGER REFERENCES material (id),
     location         INTEGER,                    -- location number on the body
     latitude         FLOAT,                      -- degrees
     longitude        FLOAT,
     planet_radius    FLOAT,                      -- m
-    system_address   INTEGER,                    -- journal SystemAddress
     density_id       INTEGER REFERENCES density (id),
     amount_id        INTEGER REFERENCES amount (id),
     depleted         BOOLEAN,
     depleted_time    DATETIME,                   -- when the Depleted mark was set
     mined_again_time DATETIME,                   -- first ton that took the mark off
     rigs             INTEGER,
-    terrain          VARCHAR(10),                -- flat, hills; the spotter's
+    terrain_id       INTEGER REFERENCES terrain (id),   -- the spotter's
     depleted_by_id   INTEGER REFERENCES commander (id),
     commander_id     INTEGER REFERENCES commander (id),   -- spotter (first upload)
     marked_time      DATETIME,                   -- when the spotter marked it
@@ -353,8 +373,13 @@ CREATE TABLE upload_token (
     expires      DATETIME NOT NULL
 );
 
-CREATE TABLE setting (name VARCHAR(40) PRIMARY KEY, value VARCHAR(200) NOT NULL);   -- token_secret
+CREATE TABLE setting (name VARCHAR(40) PRIMARY KEY, value VARCHAR(200) NOT NULL);   -- token_secret, db_version
 ```
+
+`setting` `db_version` is the release that last changed the schema (`1.5.0`);
+none in a db from before 1.5.0. In a db `upgrade` brought from an older release,
+`commander.role_id` and `deposit.terrain_id` are added columns: nullable in the
+DDL, filled by `upgrade`.
 
 All times are naive UTC. The exact DDL: `sqlite3 ed_deposits.db .schema`.
 
@@ -368,12 +393,11 @@ All times are naive UTC. The exact DDL: `sqlite3 ed_deposits.db .schema`.
 What the plugin sends: [docs/UPLOAD.md](https://github.com/Fumlop/EDRhinoSpotter/blob/main/docs/UPLOAD.md) in the
 [RhinoSpotter plugin repo](https://github.com/Fumlop/EDRhinoSpotter).
 
-## Upgrading from the example before 8.0.0
+## Upgrading
 
-Stop the server, run `python deposits_cli.py upgrade`, start it again. The
-server refuses to start on an old database until then. It first copies the
-database into `backups/`, then adds the new columns and merges duplicate rows
-into one per deposit. Existing keys keep working.
+From any older release or the example before 8.0.0: [docs/MIGRATION.md](docs/MIGRATION.md),
+step by step. The server refuses to start on an older database and names
+`deposits_cli.py upgrade`.
 
 ## Tests
 

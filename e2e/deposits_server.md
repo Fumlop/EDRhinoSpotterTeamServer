@@ -1,11 +1,13 @@
-# E2E: team server 1.3.0 (github.com/Fumlop/EDRhinoSpotterTeamServer), plugin 8.1.0
+# E2E: team server 1.5.0 (github.com/Fumlop/EDRhinoSpotterTeamServer), plugin 8.1.2
 
 Harness: `e2e/deposits_server_e2e.py` in this repo, run with the plugin's Python.
 Server side: this repo with its venv (`.venv`, `pip install -r requirements.txt`), real `uvicorn`
 on 127.0.0.1, real `deposits_cli.py`, `DEPOSITS_DB` in the run folder. Client side: the real
 `rs_core.upload.UploadCore` of the RhinoSpotter plugin (`PLUGIN_DIR`, default the EDMC plugins
 folder) on a copy of its live db (LOCALAPPDATA = run folder), EDMC's `config` stood in by a dict.
-Old schema: the example before 8.0.0 (`git show af87972:<file>`) run as shipped.
+Old schema: the example before 8.0.0 (`git show af87972:<file>`) and release 1.4.0
+(`git show v1.4.0:<file>`), each run as shipped.
+Run as a script only: imported (`uvicorn deposits_server_e2e:app`) it exits with the right command.
 Output: `e2e/out/<timestamp>/report.txt`, `server.log`, `upload.log`.
 Close EDMC first: its 30-min upload check writes the live `upload_data.json` and fails check 14.
 Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and backups; `install.sh`, `update.sh`.
@@ -16,6 +18,15 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
 - `upgrade` on the old db: columns not added, the server then 500s on every
   submit; data lost without a backup; duplicates left; rows without `rev`.
 - The old commander key stops working after the upgrade.
+- 1.4.0 -> 1.5.0 `upgrade`: terrain, role or system_address lost in the move to
+  their tables; two same-named systems (address 7001 / 7002) merged into one,
+  so their deposits on the same-named body merge; a body left in the wrong
+  system; old columns left; the download after the upgrade differs from the
+  one before (id, system, body, address, terrain, spotter, rev); a resend of the
+  same entries counted new or changed; no `db_version`.
+- `body_id`: the same journal BodyID under another body name a second deposit;
+  another BodyID under the same name the same deposit; a body_id sent later not
+  stored, not raising rev, not in the download; out of range (10001) stored.
 - Same deposit uploaded again (edit, resend, a teammate): a second row.
 - A teammate's upload moves the spotter's position, rigs or density, or takes
   over "spotted by".
@@ -88,9 +99,20 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
 2. The new server on the old db exits and names `deposits_cli.py upgrade`.
    `deposits_cli.py upgrade`: backup in `backups/` holding the 4 old rows, `planet_radius` and `rev` added,
    2 rows left, every row a distinct `rev`; the old key accepted by the new server;
-   a second `upgrade` changes no `rev`.
+   commanders role user, `db_version` 1.5.0; a second `upgrade` changes no `rev`.
 3. `init` on that db refuses (exit != 0, rows still there); `init --force` on
    a new path creates the lookups.
+3b. Release 1.4.0 (`git show v1.4.0`), `init`, Ann (admin) and Bob, its own server: Ann posts
+   E2E Mig 1 with address 7001 (hills) and 7002 (flat), E2E Mig 2 (7001), E2E Mig 3 (no
+   address): 4 deposits; Bob's download kept. The 1.5.0 server on that db exits naming
+   `upgrade` and `move deposit.terrain`. `upgrade`: exit 0, "1 same-named systems split
+   off", "1 split off per system", db_version. Systems E2E Mig x2 (7001, 7002) and E2E Mig
+   NoAddr (none); E2E Mig 1 a body in each; every deposit's body in its system; roles kept;
+   old columns gone; `db_version` 1.5.0 stored; a second `upgrade` runs no schema step and
+   changes no rows. The 1.5.0 server: Bob's download equal to the 1.4.0 one; Ann's 4
+   entries again all `same`.
+0b. The script imported (`uvicorn deposits_server_e2e:app`): exits != 0 naming the test and the
+   server command.
 4. CLI `add` Alice, Bob, Carol prints 64-hex keys; `disable` Carol; `list`
    shows it.
 5. `/health` 200 without a key.
@@ -158,11 +180,14 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
     fresh new one 429; a new one marked 12 days ago (backlog) 200, new 1, nothing stored, the log names it; a resend of one of his known
     deposits still 200 with new 0. The server's MATERIALS list equals
     rs_core/spotmark.MATERIALS.
-22. system_address (8.0.0): same body name and spot with address 111 and
-    222 are two deposits; the same upload without an address adds none. An
-    address sent later fills a stored row, raises rev and comes down in the
-    download. 2^63 stores the entry without an address. The db upgraded in
-    step 2 has the column.
+22. system_address (8.0.0, on `system` since 1.5.0): same system name, body name and spot
+    with address 111 and 222 are two deposits in two system rows; the same upload without
+    an address adds none, also for a deposit only on the second row (222). An address sent later fills the system row, raises rev and comes
+    down in the download. 2^63 stores the entry without an address. The db upgraded in
+    step 2 has `system.address`, `body.journal_id`, no `deposit.system_address`.
+22b. body_id (1.5.0): body_id 7 under another body name: same deposit, no body row for that
+    name; body_id 8 under the first name: a new one. body_id sent later fills the body, raises
+    rev, comes down in the download; 10001 stores the entry without one, 10000 with.
 23. Mined again (8.0.0): Gina's deposit depleted 12-01; Frank (not the
     spotter) sends depleted false with mined_again_at 12-05: active, the
     download carries it. Gina's old 12-01 mark again: stays active. A new mark
@@ -207,6 +232,7 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
       bringing it back;
     - Server URL changed: the hide list kept (server ids are per server);
     - upload_data.json version 1: no download from rev 0, or one every round.
+    - plugin 8.1.2: the downloaded body_id (3 on T1) not on Dan's team copy, or one on T2.
     Not covered here: the window (plugin `rs_e2etest/team_e2e.py`), commander
     delete and revive (`e2e/requests_e2e.py` 22-24).
 28. Plugin 8.1.0 on Gus's PC, Gus added in the admin UI on trial "when I allow it"

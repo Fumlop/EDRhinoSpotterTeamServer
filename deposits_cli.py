@@ -2,8 +2,8 @@
 Admin commands for the deposits server db (DEPOSITS_DB, default ed_deposits.db beside this file).
 
     python deposits_cli.py init [--force]   create the tables; --force drops an existing db's data
-    python deposits_cli.py upgrade          older db: add new columns, merge duplicate rows
-                                            (backup first)
+    python deposits_cli.py upgrade          older db: new tables and columns, moved columns,
+                                            merge duplicate rows (backup first)
     python deposits_cli.py add NAME [--admin]  new commander (role user, or admin),
                                             prints the access key
     python deposits_cli.py list             commanders, active flag, role,
@@ -110,21 +110,197 @@ def _merge_duplicates(session, rows):
     return removed
 
 
+def _columns(conn, table):
+    """Column names of `table`."""
+    statement = f'PRAGMA table_info({table})'
+
+    return {row[1] for row in conn.exec_driver_sql(statement)}
+
+
+def _rebuild(conn, model, copied):
+    """Recreate `model`'s table as the ORM defines it, keeping ids and the `copied` columns.
+    legacy_alter_table: the rename leaves other tables' REFERENCES on the old name."""
+    table = model.__tablename__
+    conn.exec_driver_sql('PRAGMA legacy_alter_table = ON')
+    conn.exec_driver_sql(f'ALTER TABLE {table} RENAME TO {table}_old')
+    model.__table__.create(conn)
+
+    statement = f'INSERT INTO {table} ({copied}) SELECT {copied} FROM {table}_old'
+    conn.exec_driver_sql(statement)
+    conn.exec_driver_sql(f'DROP TABLE {table}_old')
+    conn.exec_driver_sql('PRAGMA legacy_alter_table = OFF')
+    print(f'Rebuilt {table}')
+
+
+def _insert_id(conn, statement, values):
+    """Run an INSERT; the new row's id."""
+    conn.exec_driver_sql(statement, values)
+
+    return conn.exec_driver_sql('SELECT last_insert_rowid()').scalar()
+
+
+def _split_systems(conn):
+    """deposit.system_address -> system.address. A system row whose deposits carry 2+ addresses
+    is split: one row per address, same name; a deposit goes to the row of its address. An
+    address already on a row of another name takes the deposit to that row (counted)."""
+    names = dict(conn.exec_driver_sql('SELECT id, name FROM system').fetchall())
+    owner, filled, split, moved, renamed = {}, 0, 0, 0, 0
+    addressed = set()
+
+    statement = ('SELECT id, system_id, system_address FROM deposit '
+                 'WHERE system_id IS NOT NULL AND system_address IS NOT NULL ORDER BY id')
+    for deposit_id, system_id, address in conn.exec_driver_sql(statement).fetchall():
+        target = owner.get(address)
+
+        if target is None and system_id not in addressed:
+            statement = 'UPDATE system SET address = ? WHERE id = ?'
+            conn.exec_driver_sql(statement, (address, system_id))
+            target = system_id
+            addressed.add(system_id)
+            filled += 1
+        elif target is None:
+            statement = 'INSERT INTO system (name, address) VALUES (?, ?)'
+            target = _insert_id(conn, statement, (names[system_id], address))
+            names[target] = names[system_id]
+            split += 1
+
+        owner[address] = target
+        renamed += names[target] != names[system_id]
+
+        if target != system_id:
+            statement = 'UPDATE deposit SET system_id = ? WHERE id = ?'
+            conn.exec_driver_sql(statement, (target, deposit_id))
+            moved += 1
+
+    print(f'Systems: {filled} addresses filled, {split} same-named systems split off, '
+          f'{moved} deposits moved to them')
+
+    if renamed:
+        print(f'Systems: {renamed} deposits joined the system of their address under '
+              f'another name')
+
+
+def _place_bodies(conn):
+    """body.system_id from the deposits on it. A body used in 2+ system rows is split: one row
+    per system row, same name. Bodies no deposit uses keep system_id NULL."""
+    names = dict(conn.exec_driver_sql('SELECT id, name FROM body').fetchall())
+    owner, placed, split, moved = {}, 0, 0, 0
+    placed_ids = set()
+
+    statement = ('SELECT id, body_id, system_id FROM deposit '
+                 'WHERE body_id IS NOT NULL AND system_id IS NOT NULL ORDER BY id')
+    for deposit_id, body_id, system_id in conn.exec_driver_sql(statement).fetchall():
+        target = owner.get((body_id, system_id))
+
+        if target is None and body_id not in placed_ids:
+            statement = 'UPDATE body SET system_id = ? WHERE id = ?'
+            conn.exec_driver_sql(statement, (system_id, body_id))
+            target = body_id
+            placed_ids.add(body_id)
+            placed += 1
+        elif target is None:
+            statement = 'INSERT INTO body (name, system_id) VALUES (?, ?)'
+            target = _insert_id(conn, statement, (names[body_id], system_id))
+            split += 1
+
+        owner[(body_id, system_id)] = target
+
+        if target != body_id:
+            statement = 'UPDATE deposit SET body_id = ? WHERE id = ?'
+            conn.exec_driver_sql(statement, (target, deposit_id))
+            moved += 1
+
+    print(f'Bodies: {placed} given their system, {split} split off per system, '
+          f'{moved} deposits moved to them')
+
+
+def _move_lookups(conn):
+    """deposit.terrain -> terrain_id, commander.role -> role_id; a commander without a known
+    role gets user."""
+    if 'terrain' in _columns(conn, 'deposit'):
+        statement = ('UPDATE deposit SET terrain_id = '
+                     '(SELECT id FROM terrain WHERE terrain.name = deposit.terrain) '
+                     'WHERE terrain IS NOT NULL')
+        conn.exec_driver_sql(statement)
+
+    if 'role' in _columns(conn, 'commander'):
+        statement = ('UPDATE commander SET role_id = '
+                     '(SELECT id FROM role WHERE role.name = commander.role) '
+                     'WHERE role_id IS NULL')
+        conn.exec_driver_sql(statement)
+
+    statement = ("UPDATE commander SET role_id = (SELECT id FROM role WHERE name = 'user') "
+                 'WHERE role_id IS NULL')
+    unknown = conn.exec_driver_sql(statement).rowcount
+
+    if unknown:
+        print(f'Commanders without a known role set to user: {unknown}')
+
+
+def _migrate(conn):
+    """Schema of this release on an older db: new tables and lookups, new columns, system and
+    body rebuilt with their keys, MOVED_COLUMNS copied and dropped, db_version. Runs in the
+    caller's transaction."""
+    before = deposits_orm.db_version(conn)
+    deposits_orm.Declarative_Base.metadata.create_all(conn)
+
+    for model, names in deposits_orm.LOOKUPS:
+        statement = f'INSERT OR IGNORE INTO {model.__tablename__} (name) VALUES (?)'
+        for name in names:
+            conn.exec_driver_sql(statement, (name,))
+
+    for table, column, sql_type in deposits_orm.missing_columns(conn):
+        conn.exec_driver_sql(f'ALTER TABLE {table} ADD COLUMN {column} {sql_type}')
+        print(f'Added {table}.{column}')
+
+    conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_deposit_rev ON deposit (rev)')
+
+    if 'address' not in _columns(conn, 'system'):
+        _rebuild(conn, deposits_orm.System, 'id, name')
+
+    if 'system_address' in _columns(conn, 'deposit'):
+        _split_systems(conn)
+
+    if 'journal_id' not in _columns(conn, 'body'):
+        _rebuild(conn, deposits_orm.Body, 'id, name')
+        _place_bodies(conn)
+
+    _move_lookups(conn)
+
+    # ALTER TABLE DROP COLUMN: SQLite 3.35+.
+    for table, column in deposits_orm.MOVED_COLUMNS:
+        if column in _columns(conn, table):
+            conn.exec_driver_sql(f'ALTER TABLE {table} DROP COLUMN {column}')
+            print(f'Moved and dropped {table}.{column}')
+
+    statement = "INSERT OR REPLACE INTO setting (name, value) VALUES ('db_version', ?)"
+    conn.exec_driver_sql(statement, (deposits_orm.DB_VERSION,))
+
+    if before != deposits_orm.DB_VERSION:
+        print(f'db_version: {before or "before 1.5.0"} -> {deposits_orm.DB_VERSION}')
+
+
 def upgrade():
     """Details: docs/code.md#deposits_cli"""
     db = deposits_orm.DB_FILEPATH
     if not os.path.exists(db):
         sys.exit(f'{db} not found. Use "init" for a new db.')
 
-    missing = deposits_orm.missing_columns()
+    # SystemExit on a db without tables, before the backup.
+    deposits_orm.missing_columns()
     print(f'Backup: {deposits_util.backup()}')
 
-    with deposits_orm.engine.begin() as conn:
-        for table, column, sql_type in missing:
-            conn.execute(sa.text(f'ALTER TABLE {table} ADD COLUMN {column} {sql_type}'))
-            print(f'Added {table}.{column}')
-
-        conn.execute(sa.text('CREATE INDEX IF NOT EXISTS ix_deposit_rev ON deposit (rev)'))
+    # AUTOCOMMIT + explicit BEGIN: pysqlite commits before DDL on its own; this keeps every
+    # ALTER/CREATE/DROP of _migrate in one transaction.
+    autocommit = deposits_orm.engine.execution_options(isolation_level='AUTOCOMMIT')
+    with autocommit.connect() as conn:
+        conn.exec_driver_sql('BEGIN IMMEDIATE')
+        try:
+            _migrate(conn)
+        except BaseException:
+            conn.exec_driver_sql('ROLLBACK')
+            raise
+        conn.exec_driver_sql('COMMIT')
 
     Deposit = deposits_orm.Deposit
     with deposits_orm.SessionFactory() as session:
@@ -172,7 +348,9 @@ def _commander_line(commander, now):
     if deposits_util.on_trial(commander, now):
         trial = f'  upload only, team download {deposits_util.trial_end(commander.trial_until)}'
 
-    return f'{state}  {commander.role:5}  {commander.name}: {commander.access_key[:4]}...{trial}'
+    key = commander.access_key[:4]
+
+    return f'{state}  {commander.role.name:5}  {commander.name}: {key}...{trial}'
 
 
 def list_commanders():
