@@ -386,9 +386,9 @@ def same_named_bodies(session, system_name, body_name):
 
 def find_deposit(session, bodies, material, latitude, longitude, planet_radius):
     """The stored deposit on one of `bodies` with `material` nearest to lat/lon within
-    MATCH_DISTANCE_M, or None. Radius: the upload's, else the stored row's. Same-named systems
-    have their own body rows (get_body), so they never match. A live row wins over a deleted one
-    at any distance; a deleted one only when no live row matches.
+    MATCH_DISTANCE_M, or None. Radius: the upload's, else the body's (body_radii). Same-named
+    systems have their own body rows (get_body), so they never match. A live row wins over a
+    deleted one at any distance; a deleted one only when no live row matches.
     Details: docs/code.md#deposits_util
     """
     if material.id is None or not bodies:
@@ -398,10 +398,11 @@ def find_deposit(session, bodies, material, latitude, longitude, planet_radius):
     statement = sa.select(Deposit).where(Deposit.body_id.in_([body.id for body in bodies]),
                                          Deposit.material_id == material.id)
     rows = session.scalars(statement).all()
+    radii = body_radii(session, bodies)
 
     best, best_m = None, None
     for row in rows:
-        metres = _metres_to(row, latitude, longitude, planet_radius)
+        metres = _metres_to(row, latitude, longitude, planet_radius or radii.get(row.body_id))
         if metres is None:
             continue
 
@@ -410,6 +411,54 @@ def find_deposit(session, bodies, material, latitude, longitude, planet_radius):
             best, best_m = row, rank
 
     return best
+
+
+def body_radii(session, bodies):
+    """{body row id: planet_radius, m}: MAX over the deposits of each of `bodies` that have one."""
+    Deposit = deposits_orm.Deposit
+    statement = (sa.select(Deposit.body_id, sa.func.max(Deposit.planet_radius))
+                 .where(Deposit.body_id.in_([body.id for body in bodies if body is not None]),
+                        Deposit.planet_radius.is_not(None))
+                 .group_by(Deposit.body_id))
+
+    return dict(session.execute(statement).all())
+
+
+def fill_body_radius(session, body, radius):
+    """planet_radius = `radius` on every deposit of `body` without one, each with a new rev
+    (downloaded again). Returns the count."""
+    Deposit = deposits_orm.Deposit
+    statement = sa.select(Deposit).where(Deposit.body_id == body.id,
+                                         Deposit.planet_radius.is_(None))
+    rows = session.scalars(statement).all()
+    rev = top_rev(session)
+    for row in rows:
+        rev += 1
+        row.planet_radius, row.rev = radius, rev
+
+    return len(rows)
+
+
+def fill_body_radii(conn):
+    """fill_body_radius for every body. Raw SQL: runs in deposits_cli._migrate, whose connection
+    holds the schema change before the ORM's view of it is valid. A row without rev (before 1.0.0)
+    keeps none: upgrade's merge takes only those. Returns the count."""
+    statement = ('SELECT body_id, MAX(planet_radius) FROM deposit '
+                 'WHERE planet_radius IS NOT NULL GROUP BY body_id')
+    radii = conn.exec_driver_sql(statement).all()
+    rev = conn.exec_driver_sql('SELECT COALESCE(MAX(rev), 0) FROM deposit').scalar()
+    count = 0
+    for body_id, radius in radii:
+        statement = ('SELECT id, rev FROM deposit WHERE body_id = ? AND planet_radius IS NULL '
+                     'ORDER BY id')
+        for deposit_id, old in conn.exec_driver_sql(statement, (body_id,)).all():
+            rev += old is not None
+            new = rev if old is not None else None
+            conn.exec_driver_sql('UPDATE deposit SET planet_radius = ?, rev = ? WHERE id = ?',
+                                 (radius, new, deposit_id))
+            count += 1
+
+    return count
 
 
 def top_rev(session):

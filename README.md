@@ -157,6 +157,7 @@ Windows: `.venv\Scripts\python.exe` in place of `python`.
 | `python deposits_cli.py disable "CMDR Name"` | That key is refused from now on |
 | `python deposits_cli.py upgrade` | Brings an older database to this release, backup first (`install` and `update` run it); [docs/MIGRATION.md](docs/MIGRATION.md) |
 | `python deposits_cli.py backup` | Copies the database into `backups/` now |
+| `python deposits_cli.py dedupe [--apply]` | Lists deposits that are one deposit (same body + material within 100 m) and writes the list to `dedupe-<UTC time>.log`; `--apply` (server stopped) backs up and deletes the duplicates; [docs/DEDUPE.md](docs/DEDUPE.md) |
 | `python deposits_cli.py import FILE [--check]` | Deposits from a JSON file (see [Porting your own data](#porting-your-own-data-into-this-server)); `--check` writes nothing |
 
 ## Keys and upload tokens

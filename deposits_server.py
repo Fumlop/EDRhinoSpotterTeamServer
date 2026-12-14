@@ -465,6 +465,13 @@ def store(session, commander, fields, now):
     if fields['planet_radius'] and (by_spotter or not deposit.planet_radius):
         deposit.planet_radius = fields['planet_radius']
 
+    # One body, one radius: taken from another deposit of the body, or given to the ones without.
+    if body.id is not None:
+        if deposit.planet_radius is None:
+            deposit.planet_radius = deposits_util.body_radii(session, [body]).get(body.id)
+        elif fields['planet_radius']:
+            deposits_util.fill_body_radius(session, body, deposit.planet_radius)
+
     amount = deposits_util.lookup(session, deposits_orm.Amount, fields['amount'])
     deposit.amount = amount or deposit.amount
 

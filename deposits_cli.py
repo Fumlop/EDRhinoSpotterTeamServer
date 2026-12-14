@@ -273,6 +273,10 @@ def _migrate(conn):
             conn.exec_driver_sql(f'ALTER TABLE {table} DROP COLUMN {column}')
             print(f'Moved and dropped {table}.{column}')
 
+    filled = deposits_util.fill_body_radii(conn)
+    if filled:
+        print(f'planet_radius taken from another deposit of the same body: {filled}')
+
     statement = "INSERT OR REPLACE INTO setting (name, value) VALUES ('db_version', ?)"
     conn.exec_driver_sql(statement, (deposits_orm.DB_VERSION,))
 
@@ -288,6 +292,8 @@ def upgrade():
 
     # SystemExit on a db without tables, before the backup.
     deposits_orm.missing_columns()
+    if _server_up():
+        sys.exit('The server is running: stop it first (two writers would number rev twice).')
     print(f'Backup: {deposits_util.backup()}')
 
     # AUTOCOMMIT + explicit BEGIN: pysqlite commits before DDL on its own; this keeps every
@@ -303,14 +309,15 @@ def upgrade():
         conn.exec_driver_sql('COMMIT')
 
     Deposit = deposits_orm.Deposit
+    now = datetime.datetime.now(datetime.timezone.utc)
+    lines = []
     with deposits_orm.SessionFactory() as session:
-        statement = sa.select(Deposit).order_by(Deposit.id)
+        # Rows without rev: never downloaded (before 1.0.0), merged for good. Later ones: dedupe.
+        statement = sa.select(Deposit).where(Deposit.rev.is_(None)).order_by(Deposit.id)
         rows = session.scalars(statement).all()
 
         removed = _merge_duplicates(session, rows)
         session.flush()
-
-        statement = sa.select(Deposit).where(Deposit.rev.is_(None)).order_by(Deposit.id)
         unnumbered = session.scalars(statement).all()
 
         rev = deposits_util.next_rev(session)
@@ -318,10 +325,18 @@ def upgrade():
             row.rev = rev
             rev += 1
 
+        # 1.6.0 only, removed in a later release: dedupe once per db, after the radius fill.
+        if session.get(deposits_orm.Setting, DEDUPE_DONE) is None:
+            lines = _dedupe(session, now, apply=True)
+            done = deposits_orm.Setting(name=DEDUPE_DONE, value=now.isoformat(timespec='seconds'))
+            session.add(done)
+
         session.commit()
 
     print(f'Merged duplicates: {removed} rows removed, {len(rows) - removed} deposits, '
           f'{len(unnumbered)} given a rev')
+    if lines:
+        print(f'{lines[-1]}, once (setting {DEDUPE_DONE}); list: {_dedupe_log(lines, now)}')
 
 
 def add(name, role='user'):
@@ -478,6 +493,135 @@ def import_file(path, check=False):
         print(f'Note: {name} is {state}; their deposits are stored under that name')
 
 
+DEDUPE_DONE = 'dedupe_done'      # setting: UTC time upgrade ran dedupe (1.6.0 only)
+DEDUPE_INFO = ('location', 'rigs', 'density_id', 'amount_id', 'terrain_id', 'planet_radius')
+
+
+def _info(deposit):
+    """Count of DEDUPE_INFO fields set (rigs 0 counts as unset)."""
+    return sum(1 for name in DEDUPE_INFO if getattr(deposit, name) not in (None, 0))
+
+
+def _near(kept, rest, body_radius):
+    """[(row, metres or None)] of `rest` within MATCH_DISTANCE_M of `kept`; radius either row's,
+    else `body_radius`; without one, the same lat/lon to MATCH_DECIMALS, metres None."""
+    near = []
+    for other in rest:
+        radius = kept.planet_radius or other.planet_radius or body_radius
+        if deposits_util.same_spot(radius, kept.latitude, kept.longitude,
+                                   other.latitude, other.longitude):
+            metres = radius and deposits_util.surface_distance(
+                radius, kept.latitude, kept.longitude, other.latitude, other.longitude)
+            near.append((other, metres))
+
+    return near
+
+
+def _dupe_groups(session):
+    """[(kept, [(deleted, metres or None)])]: live deposits of one body + material _near the kept
+    one. Kept: not depleted first, then most _info, then lowest id."""
+    Deposit = deposits_orm.Deposit
+    statement = sa.select(Deposit).where(
+        Deposit.deleted_time.is_(None), Deposit.body_id.is_not(None),
+        Deposit.material_id.is_not(None), Deposit.latitude.is_not(None),
+        Deposit.longitude.is_not(None))
+    by_key = collections.defaultdict(list)
+    for deposit in session.scalars(statement).all():
+        by_key[(deposit.body_id, deposit.material_id)].append(deposit)
+    bodies = list({d.body for rows in by_key.values() for d in rows})
+    radii = deposits_util.body_radii(session, bodies)
+
+    groups = []
+    for rows in by_key.values():
+        rest = sorted(rows, key=lambda d: (bool(d.depleted), -_info(d), d.id))
+        while rest:
+            kept, rest = rest[0], rest[1:]
+            near = _near(kept, rest, radii.get(kept.body_id))
+            gone = {other for other, _ in near}
+            rest = [d for d in rest if d not in gone]
+            if near:
+                groups.append((kept, near))
+
+    return sorted(groups, key=lambda group: (_name_of(group[0].system), _name_of(group[0].body),
+                                             _name_of(group[0].material), group[0].id))
+
+
+def _name_of(row):
+    return row.name if row is not None else '-'
+
+
+def _dedupe_line(action, deposit, metres):
+    """One deposit of a group in the dedupe log."""
+    state = 'depleted' if deposit.depleted else 'active'
+    marked = deposit.marked_time.strftime('%Y-%m-%d') if deposit.marked_time else '-'
+    where = f'  {metres:.0f} m' if metres is not None else '  same lat/lon'
+    where = '' if action == 'keep' else where
+
+    return (f'  {action:<6} #{deposit.id:<6} {_name_of(deposit.commander):<22} {state:<8} '
+            f'{_info(deposit)}/{len(DEDUPE_INFO)} fields  marked {marked}{where}')
+
+
+def _dedupe(session, now, apply):
+    """_dupe_groups as log lines, the last one the counts. `apply`: the deleted ones get
+    deleted_time and a new rev each, then the kept one a new rev (downloaded after them); their
+    values are not copied to the kept one. Caller commits."""
+    groups = _dupe_groups(session)
+    lines = [f'dedupe {now:%Y-%m-%d %H:%M:%S} UTC, '
+             + ('deleting' if apply else 'dry run, nothing changed (--apply deletes)')]
+    for kept, near in groups:
+        names = (_name_of(kept.system), _name_of(kept.body), _name_of(kept.material))
+        lines.append(' / '.join(names))
+        lines.append(_dedupe_line('keep', kept, None))
+        lines += [_dedupe_line('delete', other, metres) for other, metres in near]
+    count = sum(len(near) for _, near in groups)
+    verb = 'deleted' if apply else 'would be deleted'
+    lines.append(f'{len(groups)} groups, {count} deposits {verb}')
+
+    if apply:
+        rev = deposits_util.next_rev(session)
+        for kept, near in groups:
+            for other, _ in near:
+                other.deleted_time, other.rev = now, rev
+                rev += 1
+            kept.rev = rev
+            rev += 1
+
+    return lines
+
+
+def _dedupe_log(lines, now):
+    """`lines` into dedupe-<UTC time>.log beside the db; its path."""
+    log = os.path.join(os.path.dirname(os.path.abspath(deposits_orm.DB_FILEPATH)),
+                       f'dedupe-{now:%Y%m%d-%H%M%S}.log')
+    with open(log, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+    return log
+
+
+def dedupe(apply):
+    """Live deposits of one body + material within 100 m: the kept one and the rest listed, on
+    screen and in dedupe-<UTC time>.log beside the db. `apply`: server stopped, backup, _dedupe.
+    Details: docs/code.md#deposits_cli
+    """
+    _require_db()
+    sys.stdout.reconfigure(errors='replace')
+    if apply and _server_up():
+        sys.exit('The server is running: stop it first (two writers would number rev twice).')
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with deposits_orm.SessionFactory() as session:
+        backup = deposits_util.backup() if apply else None
+        lines = _dedupe(session, now, apply)
+        session.commit()
+    if backup:
+        lines.insert(1, f'Backup: {backup}')
+
+    log = _dedupe_log(lines, now)
+    print('\n'.join(lines))
+    print(f'Log: {log}')
+
+
 def _parser():
     parser = argparse.ArgumentParser(description='Deposits server admin')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -492,6 +636,7 @@ def _parser():
     commands.add_parser('list')
     commands.add_parser('disable').add_argument('name')
     commands.add_parser('backup')
+    commands.add_parser('dedupe').add_argument('--apply', action='store_true')
 
     importing = commands.add_parser('import')
     importing.add_argument('file')
@@ -522,6 +667,8 @@ def main(argv=None):
     elif args.command == 'backup':
         _require_db()
         print(f'Backup: {deposits_util.backup()}')
+    elif args.command == 'dedupe':
+        dedupe(args.apply)
     elif args.command == 'import':
         _require_db(' Use "init" for a new db.')
         import_file(args.file, args.check)

@@ -84,7 +84,10 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `get_system(session, name, address)` | system row by address, else by name; a same-named system with another address gets its own row |
 | `get_body(session, system, name, journal_id)` | body row of that system by journal BodyID, else by name |
 | `same_named_bodies(session, system_name, body_name)` | that body in every system row of that name (upload without an address) |
-| `find_deposit(session, bodies, material, ...)` | the stored deposit within 100 m on one of the bodies with that material, or None |
+| `find_deposit(session, bodies, material, ...)` | the stored deposit within 100 m on one of the bodies with that material, or None; radius the upload's, else the body's |
+| `body_radii(session, bodies)` | body row id -> planet_radius from any deposit of that body |
+| `fill_body_radius(session, body, radius)` | that radius on every deposit of the body without one, a new rev each |
+| `fill_body_radii(conn)` | `fill_body_radius` for every body on a raw connection (`upgrade`) |
 | `_metres_to(row, ...)` | distance to one stored row when it can match, else None |
 | `surface_distance(...)` | great-circle distance in m |
 | `same_spot(...)` | within 100 m; without a radius the same lat/lon to 4 decimals |
@@ -142,8 +145,8 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 |---|---|
 | `main(argv)` | parse the command and run it |
 | `init(force)` | create the tables; refuses an existing db without `--force` |
-| `upgrade()` | backup, `_migrate` in one transaction, merge duplicate rows, number rows without `rev` |
-| `_migrate(conn)` | new tables and lookups, new columns, system and body rebuilt, `MOVED_COLUMNS` copied and dropped, `db_version` |
+| `upgrade()` | refuses while the server runs; backup, `_migrate` in one transaction, merge duplicate rows without `rev`, number them, `dedupe` once (`dedupe_done`, 1.6.0 only) |
+| `_migrate(conn)` | new tables and lookups, new columns, system and body rebuilt, `MOVED_COLUMNS` copied and dropped, `planet_radius` filled per body, `db_version` |
 | `_rebuild(conn, model, copied)` | recreate a table as the ORM defines it, ids kept |
 | `_insert_id(conn, statement, values)` | run an INSERT, return the new id |
 | `_split_systems(conn)` | `deposit.system_address` -> `system.address`; a name with 2+ addresses split into rows |
@@ -154,6 +157,11 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `list_commanders()` | one line per commander |
 | `disable(name)` | key refused from now on |
 | `import_file(path, check)` | JSON list through `clean_entry` + `store`, one transaction; refuses while the server runs |
+| `dedupe(apply)` | list duplicates within 100 m on screen and in `dedupe-<UTC time>.log`; `apply`: server stopped, backup, `_dedupe` |
+| `_dedupe(session, now, apply)` | `_dupe_groups` as log lines; `apply`: the others deleted with a new rev each, then the kept one a new rev |
+| `_near(kept, rest, body_radius)` | rows of `rest` within 100 m of `kept`, with their distance |
+| `_dupe_groups(session)` | live deposits of one body + material within 100 m of the kept one (active, most fields, oldest) |
+| `_dedupe_log(lines, now)` | the lines into `dedupe-<UTC time>.log` beside the db |
 | `_merge_duplicates(session, rows)` | merge rows that are one deposit; returns rows removed |
 | `_clusters(group)` | rows of one body + material -> lists of rows that are one deposit |
 | `_same_deposit(row, head)` | row is the deposit of the cluster head |
