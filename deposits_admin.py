@@ -393,13 +393,14 @@ def _commander_card(c, spotted, now):
         allow = (f'<form method="post" action="/commanders/{c.id}/trial">'
                  f'<button class="ghost">Allow download now</button></form>')
 
-    other_role = 'user' if c.role == 'admin' else 'admin'
-    role_button = 'Make user' if c.role == 'admin' else 'Make admin'
+    other_role = 'user' if c.role.name == 'admin' else 'admin'
+    role_button = 'Make user' if c.role.name == 'admin' else 'Make admin'
     deposits_link = f'/deposits?commander={urllib.parse.quote(c.name)}'
 
     return (f'<div class="card"><div class="head"><b>{_e(c.name)}</b>'
             f'<span class="badge{badge[1]}">{badge[0]}</span></div>'
-            f'<div class="mono dim">key <code>{_e(c.access_key[:4])}...</code> · {_e(c.role)} · '
+            f'<div class="mono dim">key <code>{_e(c.access_key[:4])}...</code> · '
+            f'{_e(c.role.name)} · '
             f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{until}'
             f'<div class="acts">{allow}<form method="post" action="/commanders/{c.id}/active">'
             f'<input type="hidden" name="active" value="{0 if on else 1}">'
@@ -616,7 +617,7 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
 
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
-        commander.role = role
+        commander.role = deposits_util.lookup(session, deposits_orm.Role, role)
         session.commit()
 
     logger.info(f'admin: commander {commander.name!r} role {role}')

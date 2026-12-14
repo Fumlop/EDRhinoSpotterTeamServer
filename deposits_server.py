@@ -32,9 +32,10 @@ if deposits_orm.create_if_empty():
     logger.info(f'new database {os.path.basename(deposits_orm.DB_FILEPATH)} created; '
                 f'add commanders in the admin UI or with deposits_cli.py add')
 
-if deposits_orm.missing_columns():
-    raise SystemExit(f'{deposits_orm.DB_FILEPATH} is from an older example: '
-                     f'run "python deposits_cli.py upgrade" first')
+_PENDING = deposits_orm.pending_upgrade()
+if _PENDING:
+    raise SystemExit(f'{deposits_orm.DB_FILEPATH} is from an older release '
+                     f'({", ".join(_PENDING)}): run "python deposits_cli.py upgrade" first')
 
 # New tables only (upload_token).
 deposits_orm.Declarative_Base.metadata.create_all(deposits_orm.engine)
@@ -126,6 +127,9 @@ MAX_REV = 2 ** 62
 
 # Largest system_address kept, as the plugin's rs_core/share.RANGES; else stored as None.
 MAX_ADDRESS = 2 ** 62
+
+# Largest body_id kept, as the plugin's rs_core/share.RANGES; else stored as None.
+MAX_BODY_ID = 10_000
 
 # Fresh new deposits per commander per 24 h; a batch with a fresh new one over it: 429.
 NEW_PER_DAY = deposits_config.get('NEW_PER_DAY', 250)
@@ -248,6 +252,10 @@ def clean_entry(entry):
     if not _integer(address, MAX_ADDRESS):
         address = None
 
+    body_id = entry.get('body_id')
+    if not _integer(body_id, MAX_BODY_ID):
+        body_id = None
+
     if not isinstance(entry['depleted'], bool):
         return None, 'depleted not true/false'
 
@@ -282,6 +290,7 @@ def clean_entry(entry):
         'longitude': float(entry['longitude']),
         'planet_radius': radius,
         'system_address': address,
+        'body_id': body_id,
         'amount': entry['amount'],
         'density': entry['density'],
         'depleted': entry['depleted'],
@@ -295,12 +304,23 @@ def clean_entry(entry):
 
 
 def _state(deposit):
-    """The stored values whose change raises rev."""
+    """The stored values whose change raises rev; system address and journal body id count
+    (a teammate's upload filling them is downloaded)."""
     return (deposit.system_id, deposit.location, deposit.latitude, deposit.longitude,
-            deposit.planet_radius, deposit.system_address, deposit.rigs,
+            deposit.planet_radius, _address(deposit), _journal_id(deposit), deposit.rigs,
             deposit.density_id, deposit.amount_id,
             deposit.depleted, deposit.depleted_time, deposit.mined_again_time,
-            deposit.marked_time, deposit.terrain, deposit.depleted_by_id)
+            deposit.marked_time, deposit.terrain_id, deposit.depleted_by_id)
+
+
+def _address(deposit):
+    """The deposit's system address, or None."""
+    return deposit.system.address if deposit.system else None
+
+
+def _journal_id(deposit):
+    """The deposit's journal body id, or None."""
+    return deposit.body.journal_id if deposit.body else None
 
 
 def _iso(moment):
@@ -325,7 +345,8 @@ def _download_entry(deposit):
         'latitude': deposit.latitude,
         'longitude': deposit.longitude,
         'planet_radius': deposit.planet_radius,
-        'system_address': deposit.system_address,
+        'system_address': _address(deposit),
+        'body_id': _journal_id(deposit),
         'rigs': deposit.rigs,
         'density': _name_of(deposit.density),
         'amount': _name_of(deposit.amount),
@@ -333,7 +354,7 @@ def _download_entry(deposit):
         'depleted_at': _iso(deposit.depleted_time),
         'mined_again_at': _iso(deposit.mined_again_time),
         'marked_at': _iso(deposit.marked_time),
-        'terrain': deposit.terrain,
+        'terrain': _name_of(deposit.terrain),
         'depleted_by': _name_of(depleted_by),
         'spotted_by': _name_of(deposit.commander),
         'rev': deposit.rev,
@@ -359,7 +380,7 @@ def changes(session, after, deleted=False):
 
     Deposit = deposits_orm.Deposit
     relations = (Deposit.system, Deposit.body, Deposit.material, Deposit.density,
-                 Deposit.amount, Deposit.commander, Deposit.depleted_by)
+                 Deposit.amount, Deposit.commander, Deposit.depleted_by, Deposit.terrain)
     load = [sqlalchemy.orm.selectinload(relation) for relation in relations]
 
     statement = (sqlalchemy.select(Deposit)
@@ -380,15 +401,27 @@ def store(session, commander, fields, now):
 
     The spotter (first uploader) may change location, rigs, density, terrain, marked_at,
     planet_radius. Anyone: amount, a depleted mark (depleted_by = the sender), a missing
-    planet_radius or system_address. depleted is cleared only by `mined_again_at` newer than
-    the mark; a depleted mark not newer than `mined_again_time` is ignored.
+    planet_radius, system address or journal body id (deposits_util.get_system, get_body).
+    depleted is cleared only by `mined_again_at` newer than the mark; a depleted mark not newer
+    than `mined_again_time` is ignored.
     Details: docs/code.md#deposits_server
     """
-    body = deposits_util.get_or_add(session, deposits_orm.Body, fields['body'])
+    system = deposits_util.get_system(session, fields['system'], fields['system_address'])
+    body = deposits_util.get_body(session, system, fields['body'], fields['body_id'])
     material = deposits_util.get_or_add(session, deposits_orm.Material, fields['material'])
-    deposit = deposits_util.find_deposit(session, body, material,
+
+    # Without an address: any same-named system's body (plugins before 8.0.0, imports).
+    bodies = [body]
+    if fields['system_address'] is None:
+        bodies = deposits_util.same_named_bodies(session, fields['system'], fields['body'])
+
+    deposit = deposits_util.find_deposit(session, bodies, material,
                                          fields['latitude'], fields['longitude'],
-                                         fields['planet_radius'], fields['system_address'])
+                                         fields['planet_radius'])
+
+    # The match's own rows: an upload without an address may have found another system's.
+    if deposit is not None:
+        system, body = deposit.system or system, deposit.body
 
     # Deleted by the admin: a resend does not bring it back.
     if deposit is not None and deposit.deleted_time is not None:
@@ -396,12 +429,19 @@ def store(session, commander, fields, now):
 
     created = deposit is None
     if created:
-        deposit = deposits_orm.Deposit(body=body, material=material, commander=commander,
-                                       uploaded_time=now)
+        deposit = deposits_orm.Deposit(system=system, body=body, material=material,
+                                       commander=commander, uploaded_time=now)
         session.add(deposit)
 
     before = None if created else _state(deposit)
     by_spotter = created or deposit.commander_id == commander.id
+
+    # get_system / get_body picked a row without them when sent; no other row has these.
+    if fields['system_address'] is not None and system.address is None:
+        system.address = fields['system_address']
+
+    if fields['body_id'] is not None and body.journal_id is None:
+        body.journal_id = fields['body_id']
 
     if created:
         deposit.latitude = fields['latitude']
@@ -412,20 +452,18 @@ def store(session, commander, fields, now):
     if by_spotter:
         density = deposits_util.lookup(session, deposits_orm.Density, fields['density'])
 
-        deposit.system = deposits_util.get_or_add(session, deposits_orm.System, fields['system'])
+        deposit.system = system
         deposit.location = fields['location']
         deposit.rigs = fields['rigs']
         deposit.density = density or deposit.density
         deposit.marked_time = fields['marked_at']
 
         if fields['terrain'] is not KEEP:
-            deposit.terrain = fields['terrain']
+            deposit.terrain = deposits_util.lookup(session, deposits_orm.Terrain,
+                                                   fields['terrain'])
 
     if fields['planet_radius'] and (by_spotter or not deposit.planet_radius):
         deposit.planet_radius = fields['planet_radius']
-
-    if fields['system_address'] is not None and deposit.system_address is None:
-        deposit.system_address = fields['system_address']
 
     amount = deposits_util.lookup(session, deposits_orm.Amount, fields['amount'])
     deposit.amount = amount or deposit.amount

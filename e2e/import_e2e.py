@@ -149,8 +149,9 @@ def main():
           set(keys) == {"Added CMDR Old Bob", "Added CMDR Old Cy"} and all(len(k) == 64 for k in keys.values())
           and after[2] == before[2] + 2 and "Note: CMDR Gone is disabled" in text
           and db("SELECT active FROM commander WHERE name = 'CMDR Gone'") == [(0,)], sorted(keys))
-    known = db("SELECT c.name, a.name, d.terrain FROM deposit d JOIN body b ON b.id = d.body_id JOIN commander c "
-               "ON c.id = d.commander_id LEFT JOIN amount a ON a.id = d.amount_id WHERE b.name = 'E2E Imp Known'")
+    known = db("SELECT c.name, a.name, t.name FROM deposit d JOIN body b ON b.id = d.body_id JOIN commander c "
+               "ON c.id = d.commander_id LEFT JOIN amount a ON a.id = d.amount_id "
+               "LEFT JOIN terrain t ON t.id = d.terrain_id WHERE b.name = 'E2E Imp Known'")
     check("5 deposit already on the server: one row, spotter Ann kept with her terrain, the imported amount taken",
           known == [("CMDR Ann", "High", "flat")], known)
     new = db("SELECT COUNT(*) FROM deposit d JOIN body b ON b.id = d.body_id WHERE b.name = 'E2E Imp New'")[0][0]

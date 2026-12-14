@@ -5,7 +5,8 @@ stored, who may change what, limits) are in the [README](../README.md).
 Functions starting with `_` are used only inside their file.
 
 Request path: `deposits_server.submit` -> `deposits_util.authenticate` ->
-`_write_batch` -> `clean_entry` -> `store` -> `deposits_util.find_deposit` ->
+`_write_batch` -> `clean_entry` -> `store` -> `deposits_util.get_system`, `get_body`,
+`find_deposit` ->
 answer with `changes` (download).
 
 
@@ -21,13 +22,16 @@ answer with `changes` (download).
 
 | Function | What it does |
 |---|---|
-| `create_tables()` | drop and create every table, fill Amount / Density / ImportState |
+| `create_tables()` | drop and create every table, fill the `LOOKUPS` tables, write `db_version` |
 | `create_if_empty()` | `create_tables()` when the db file has no tables; True when it did |
-| `missing_columns()` | entries of `ADDED_COLUMNS` the db does not have yet (`upgrade` adds them) |
+| `missing_columns(bind)` | entries of `ADDED_COLUMNS` the db does not have yet (`upgrade` adds them) |
+| `pending_upgrade()` | what `upgrade` still has to do, one text each; empty when the db is current (server start refuses otherwise) |
+| `db_version(bind)` | `setting` `db_version`, or None (db from before 1.5.0) |
 | `_restrict(target)` | nullable foreign key column, ON DELETE RESTRICT |
 
-Tables: `System`, `Body`, `Material`, `Density`, `Amount`, `Commander`,
-`ImportState`, `Deposit` (one row per deposit), `UploadToken`, `Setting`.
+Tables: `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
+`Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
+`Deposit` (one row per deposit), `UploadToken`, `Setting`.
 
 
 ## deposits_server
@@ -45,7 +49,9 @@ Tables: `System`, `Body`, `Material`, `Density`, `Amount`, `Commander`,
 | `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on) |
 | `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
 | `_apply_depleted(...)` | set or clear the Depleted mark from one upload |
-| `_state(deposit)` | the values whose change raises `rev` |
+| `_state(deposit)` | the values whose change raises `rev` (system address and journal body id included) |
+| `_address(deposit)` | the deposit's system address, or None |
+| `_journal_id(deposit)` | the deposit's journal body id, or None |
 | `changes(session, after, deleted)` | download page: rows with `rev > after`, at most `PAGE` |
 | `_download_entry(deposit)` | one deposit as the download sends it |
 | `_number(value)` | int or finite float, not bool |
@@ -75,7 +81,10 @@ Tables: `System`, `Body`, `Material`, `Density`, `Amount`, `Commander`,
 | `delete_commander(session, commander, now)` | key replaced, tokens removed, hidden; deposits keep the name |
 | `on_trial(commander, now)` | True while the commander may upload but not download |
 | `trial_end(until)` | text: `when you allow it` / `from <date> UTC` |
-| `find_deposit(session, body, material, ...)` | the stored deposit within 100 m on the same body and material, or None |
+| `get_system(session, name, address)` | system row by address, else by name; a same-named system with another address gets its own row |
+| `get_body(session, system, name, journal_id)` | body row of that system by journal BodyID, else by name |
+| `same_named_bodies(session, system_name, body_name)` | that body in every system row of that name (upload without an address) |
+| `find_deposit(session, bodies, material, ...)` | the stored deposit within 100 m on one of the bodies with that material, or None |
 | `_metres_to(row, ...)` | distance to one stored row when it can match, else None |
 | `surface_distance(...)` | great-circle distance in m |
 | `same_spot(...)` | within 100 m; without a radius the same lat/lon to 4 decimals |
@@ -133,7 +142,14 @@ Tables: `System`, `Body`, `Material`, `Density`, `Amount`, `Commander`,
 |---|---|
 | `main(argv)` | parse the command and run it |
 | `init(force)` | create the tables; refuses an existing db without `--force` |
-| `upgrade()` | backup, add missing columns, merge duplicate rows, number rows without `rev` |
+| `upgrade()` | backup, `_migrate` in one transaction, merge duplicate rows, number rows without `rev` |
+| `_migrate(conn)` | new tables and lookups, new columns, system and body rebuilt, `MOVED_COLUMNS` copied and dropped, `db_version` |
+| `_rebuild(conn, model, copied)` | recreate a table as the ORM defines it, ids kept |
+| `_insert_id(conn, statement, values)` | run an INSERT, return the new id |
+| `_split_systems(conn)` | `deposit.system_address` -> `system.address`; a name with 2+ addresses split into rows |
+| `_place_bodies(conn)` | `body.system_id` from its deposits; a body in 2+ systems split into rows |
+| `_move_lookups(conn)` | `terrain` -> `terrain_id`, `role` -> `role_id` |
+| `_columns(conn, table)` | column names of a table |
 | `add(name, role)` | new commander, prints the key |
 | `list_commanders()` | one line per commander |
 | `disable(name)` | key refused from now on |

@@ -44,17 +44,33 @@ class System(Declarative_Base):
     __tablename__ = "system"
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+
+    # Not unique: same-named systems get one row per address (deposits_util.get_system).
+    name:           Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+
+    # Journal SystemAddress; None until an upload carries it. UNIQUE allows several NULLs.
+    address:        Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
 
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
 
 
 class Body(Declarative_Base):
+    """One row per body of a system row: same-named systems have their own bodies
+    (deposits_util.get_body)."""
     __tablename__ = "body"
+    __table_args__ = (sqlalchemy.UniqueConstraint('system_id', 'journal_id'),)
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name:           Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    name:           Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+
+    # None: a body no deposit pointed to at `upgrade` (1.5.0).
+    # Not indexed: UNIQUE(system_id, journal_id) leads with it.
+    system_id:      Mapped[int | None] = _restrict("system.id", index=False)
+    system:         Mapped["System | None"] = relationship("System", foreign_keys=[system_id])
+
+    # Journal BodyID (upload key body_id), 0..MAX_BODY_ID; None until an upload carries it.
+    journal_id:     Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
@@ -90,6 +106,26 @@ class Amount(Declarative_Base):
         return f'<{self.__class__.__name__} "{self.name}">'
 
 
+class Terrain(Declarative_Base):
+    __tablename__ = "terrain"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name:           Mapped[str] = mapped_column(String(10), nullable=False, unique=True)
+
+    def __repr__(self):
+        return f'<{self.__class__.__name__} "{self.name}">'
+
+
+class Role(Declarative_Base):
+    __tablename__ = "role"
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name:           Mapped[str] = mapped_column(String(10), nullable=False, unique=True)
+
+    def __repr__(self):
+        return f'<{self.__class__.__name__} "{self.name}">'
+
+
 class Commander(Declarative_Base):
     __tablename__ = "commander"
 
@@ -101,9 +137,11 @@ class Commander(Declarative_Base):
                                                 index=True)
     active:         Mapped[bool] = mapped_column(Boolean, nullable=False)
 
-    # ROLES; uploads ignore it.
-    role:           Mapped[str] = mapped_column(String(10), nullable=False, default='user',
-                                                server_default='user')
+    # ROLES; uploads ignore it. NULL only in a db `upgrade` has not finished.
+    # Joined: callers read role.name after the session closed.
+    role_id:        Mapped[int] = mapped_column(ForeignKey("role.id", ondelete="RESTRICT"),
+                                                nullable=False)
+    role:           Mapped["Role"] = relationship("Role", foreign_keys=[role_id], lazy="joined")
 
     # Admin deleted: key replaced, hidden; the name stays on its deposits.
     deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
@@ -151,9 +189,6 @@ class Deposit(Declarative_Base):
     # m; None on old uploads.
     planet_radius:          Mapped[float] = mapped_column(Float, nullable=True)
 
-    # Journal SystemAddress; None on old uploads.
-    system_address:         Mapped[int] = mapped_column(Integer, nullable=True)
-
     density_id:             Mapped[int | None] = _restrict("density.id")
     density:                Mapped["Density | None"] = relationship("Density",
                                                                     foreign_keys=[density_id])
@@ -172,7 +207,9 @@ class Deposit(Declarative_Base):
     rigs:                   Mapped[int] = mapped_column(Integer, nullable=True)
 
     # TERRAINS; the spotter's only.
-    terrain:                Mapped[str | None] = mapped_column(String(10), nullable=True)
+    terrain_id:             Mapped[int | None] = _restrict("terrain.id", index=False)
+    terrain:                Mapped["Terrain | None"] = relationship("Terrain",
+                                                                    foreign_keys=[terrain_id])
 
     # Set with the Depleted mark, cleared with it.
     depleted_by_id:         Mapped[int | None] = _restrict("commander.id", index=False)
@@ -225,24 +262,31 @@ class UploadToken(Declarative_Base):
 
 
 class Setting(Declarative_Base):
-    """Server-wide values kept in the db (and its backups): token_secret."""
+    """Server-wide values kept in the db (and its backups): token_secret, db_version."""
     __tablename__ = 'setting'
     name:           Mapped[str] = mapped_column(String(40), primary_key=True)
     value:          Mapped[str] = mapped_column(String(200), nullable=False)
 
 
+# Release that last changed the schema: setting 'db_version', written by create_tables() and
+# upgrade. A db without it is from before 1.5.0.
+DB_VERSION = '1.5.0'
+
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
 ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
                  ('deposit', 'rev', 'INTEGER'),
-                 ('deposit', 'system_address', 'INTEGER'),
                  ('deposit', 'mined_again_time', 'DATETIME'),
                  ('deposit', 'deleted_time', 'DATETIME'),
-                 ('commander', 'role', "VARCHAR(10) NOT NULL DEFAULT 'user'"),
-                 ('deposit', 'terrain', 'VARCHAR(10)'),
                  ('deposit', 'depleted_by_id', 'INTEGER REFERENCES commander(id)'),
                  ('commander', 'deleted_time', 'DATETIME'),
-                 ('commander', 'trial_until', 'DATETIME'))
+                 ('commander', 'trial_until', 'DATETIME'),
+                 ('commander', 'role_id', 'INTEGER REFERENCES role(id)'),
+                 ('deposit', 'terrain_id', 'INTEGER REFERENCES terrain(id)'))
+
+# 1.5.0 (#12, #13): (table, column) moved to role / terrain / system.address.
+# upgrade() copies and drops them.
+MOVED_COLUMNS = (('deposit', 'system_address'), ('deposit', 'terrain'), ('commander', 'role'))
 
 # The plugin's rs_core/cards.TERRAINS without None (EDRhinoSpotter).
 TERRAINS = ('flat', 'hills')
@@ -255,7 +299,9 @@ ROLES = ('user', 'admin')
 
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),
            (Density, ('Low', 'Medium', 'High')),
-           (ImportState, ('pending', 'imported', 'rejected')))
+           (ImportState, ('pending', 'imported', 'rejected')),
+           (Terrain, TERRAINS),
+           (Role, ROLES))
 
 
 ### FUNCTIONS ###
@@ -269,6 +315,7 @@ def create_tables():
         for model, names in LOOKUPS:
             session.add_all(model(name=name) for name in names)
 
+        session.add(Setting(name='db_version', value=DB_VERSION))
         session.commit()
 
 
@@ -290,10 +337,10 @@ def create_if_empty():
     return True
 
 
-def missing_columns():
-    """ADDED_COLUMNS entries the db file does not have yet.
-    Raises SystemExit when the db has no tables."""
-    inspector = sqlalchemy.inspect(engine)
+def missing_columns(bind=engine):
+    """ADDED_COLUMNS entries the db behind `bind` (engine, or upgrade's connection) does not
+    have yet. Raises SystemExit when the db has no tables."""
+    inspector = sqlalchemy.inspect(bind)
     tables = {table for table, _, _ in ADDED_COLUMNS}
 
     if not tables <= set(inspector.get_table_names()):
@@ -304,3 +351,43 @@ def missing_columns():
             for table in tables}
 
     return [entry for entry in ADDED_COLUMNS if entry[1] not in have[entry[0]]]
+
+
+def pending_upgrade():
+    """What `upgrade` still has to do, one short text each; empty when the db is current.
+    Raises SystemExit when the db has no tables (missing_columns)."""
+    todo = [f'add {table}.{column}' for table, column, _ in missing_columns()]
+    inspector = sqlalchemy.inspect(engine)
+    tables = set(inspector.get_table_names())
+
+    todo += [f'create {model.__tablename__}' for model, _ in LOOKUPS
+             if model.__tablename__ not in tables]
+
+    if 'address' not in {column['name'] for column in inspector.get_columns('system')}:
+        todo.append('rebuild system with address')
+
+    if 'journal_id' not in {column['name'] for column in inspector.get_columns('body')}:
+        todo.append('rebuild body with system_id, journal_id')
+
+    for table, column in MOVED_COLUMNS:
+        if column in {c['name'] for c in inspector.get_columns(table)}:
+            todo.append(f'move {table}.{column}')
+
+    version = db_version(engine)
+    if version != DB_VERSION:
+        todo.append(f'db_version {version or "before 1.5.0"} -> {DB_VERSION}')
+
+    return todo
+
+
+def db_version(bind):
+    """setting 'db_version' of the db behind `bind` (engine or connection), or None."""
+    if 'setting' not in sqlalchemy.inspect(bind).get_table_names():
+        return None
+
+    statement = sqlalchemy.text("SELECT value FROM setting WHERE name = 'db_version'")
+    if isinstance(bind, sqlalchemy.engine.Engine):
+        with bind.connect() as conn:
+            return conn.execute(statement).scalar()
+
+    return bind.execute(statement).scalar()

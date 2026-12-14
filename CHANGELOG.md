@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.0
+
+Run `upgrade` (the update does): it moves data between tables. Step by step: [docs/MIGRATION.md](docs/MIGRATION.md).
+
+- Lookup tables `role` and `terrain`: `commander.role` -> `role_id`, `deposit.terrain` -> `terrain_id` (#12).
+- `system_address` on `system.address` (UNIQUE), no longer on every deposit (#13). `system.name` is not unique any more: same-named systems with different addresses get one row each (before: told apart per deposit). `upgrade` splits a name whose deposits carry 2+ addresses.
+- `body_id` (journal BodyID, RhinoSpotter 8.1.1+): stored on `body.journal_id`, 0..10000; `body` gets `system_id`, UNIQUE(system_id, journal_id), name not unique. A body is found by system + body_id when sent, by name otherwise; a missing body_id or address is filled by the first upload that has one and raises rev. The download carries `body_id`. RhinoSpotter 8.1.2 uploads every bookmark once more (body_id joined its checksum): each known deposit gets its body_id and a new rev, so teammates download the team once more; no duplicates.
+- An upload without `system_address` (plugins before 8.0.0, imports) matches a deposit on any same-named system's body.
+- `setting` `db_version` (`1.5.0`): written by `init` and `upgrade`; the server refuses to start while `upgrade` has work and lists it.
+- `upgrade` runs its schema changes in one transaction (explicit BEGIN; pysqlite committed before each DDL).
+- README: the URL ends in `/submit` (`"POST / HTTP/1.1" 404` without it); `https://` straight to uvicorn logs `Invalid HTTP request received`; schema and SQL route for 1.5.0. `docs/MIGRATION.md`: from the old example, 1.0-1.3, 1.4.
+- E2E `deposits_server_e2e.py` exits with the right command when imported (`uvicorn deposits_server_e2e:app`); check 0 names how to make the venv. New checks 3b (real 1.4.0 db upgraded, download equal before and after), 22 (address-less upload on a split name), 22b (body_id), 27 (plugin 8.1.2 takes body_id). `deposits_server_e2e.py` 169/169, `requests_e2e.py` 32/32, `import_e2e.py` 10/10.
+
 ## 1.4.0
 
 - Migration: `deposits_cli.py import FILE [--check]` takes a JSON list of deposits (the `/submit` entry format, `commander` = spotter) through the upload's checks and 100 m matching, in one transaction. Missing commanders are added and their keys printed; a disabled or deleted spotter stays so, with a note; upload limits (250 a day, 120 a minute) do not apply; bad entries are skipped with their number and reason; counts at the end; the same file again changes nothing. `--check` writes nothing. Backs up first; refuses while the server answers on `PORT`.

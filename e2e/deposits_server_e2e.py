@@ -25,6 +25,10 @@ import time
 import traceback
 import types
 
+if __name__ != "__main__":
+    sys.exit("deposits_server_e2e.py is a test script, not the server. Test: python e2e/deposits_server_e2e.py; "
+             "server: uvicorn deposits_server:app, from the repo root")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXAMPLE = os.path.dirname(HERE)                         # this server repo
 PLUGIN = os.environ.get("PLUGIN_DIR") or os.path.join(os.environ["LOCALAPPDATA"], "EDMarketConnector", "plugins", "RhinoSpotter")
@@ -222,8 +226,15 @@ def main():
     open(no_env, "w").close()
     env["DEPOSITS_ENV"] = no_env
     env["PID_FILE"] = os.path.join(OUT, "server.pid")       # nor its server.pid written
+    imported = subprocess.run([sys.executable, "-c", "import deposits_server_e2e"], cwd=HERE,
+                              capture_output=True, text=True)
+    check("0b imported (uvicorn deposits_server_e2e:app): exits, names the test and the server command",
+          imported.returncode != 0 and "python e2e/deposits_server_e2e.py" in imported.stderr
+          and "uvicorn deposits_server:app" in imported.stderr, imported.stderr.strip()[-160:])
     if not os.path.exists(VPY):
-        check("0 .venv with requirements.txt in this repo (premise)", False, VPY)
+        check("0 .venv with requirements.txt in this repo (premise)", False,
+              f"{VPY} missing: python -m venv .venv, then .venv\\Scripts\\pip install -r requirements.txt; "
+              f"or set DEPOSITS_VPY to a Python that has them")
         return
 
     # 1. The pre-8.0.0 example, run as shipped, collects duplicates.
@@ -269,8 +280,10 @@ def main():
     revs = [r["rev"] for r in upgraded]
     check("2 upgrade: every row a distinct rev", None not in revs and len(set(revs)) == len(revs), str(revs))
     with sqlite3.connect(db) as conn:
-        roles = {r[0] for r in conn.execute("SELECT role FROM commander")}
-    check("2 upgrade: commanders get role user", roles == {"user"}, str(roles))
+        roles = {r[0] for r in conn.execute("SELECT r.name FROM commander c JOIN role r ON r.id = c.role_id")}
+        version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
+    check("2 upgrade: commanders get role user, db_version 1.5.0", roles == {"user"} and version == [("1.5.0",)],
+          f"{roles} {version}")
     cli("upgrade", env=env)
     check("2 second upgrade: revs unchanged", [r["rev"] for r in rows(db)] == revs, str([r["rev"] for r in rows(db)]))
 
@@ -284,6 +297,81 @@ def main():
     conn.close()
     check("3 init on a new path: tables and lookups", code == 0 and amounts == ["Depleted", "Low", "Medium", "High"],
           str(amounts))
+
+    # 3b. Release 1.4.0 as shipped (git tag v1.4.0), then this upgrade: role, terrain, system_address move
+    # into their tables; a system name with two addresses becomes two systems, each with its own body.
+    v14 = os.path.join(OUT, "v1_4_0")
+    os.makedirs(v14)
+    for name in ("deposits_config.py", "deposits_orm.py", "deposits_util.py", "deposits_server.py",
+                 "deposits_admin.py", "deposits_update.py", "deposits_cli.py"):
+        src = subprocess.run(["git", "show", f"v1.4.0:{name}"], cwd=EXAMPLE,
+                             capture_output=True, text=True, encoding="utf-8").stdout
+        with open(os.path.join(v14, name), "w", encoding="utf-8") as f:
+            f.write(src)
+    v14_env = dict(env, DEPOSITS_DB=os.path.join(v14, "ed_deposits.db"))
+    subprocess.run([VPY, "deposits_cli.py", "init"], cwd=v14, env=v14_env, capture_output=True)
+    v14_keys = {}
+    for name, extra in (("Ann", ["--admin"]), ("Bob", [])):
+        said = subprocess.run([VPY, "deposits_cli.py", "add", name, *extra], cwd=v14, env=v14_env,
+                              capture_output=True, text=True).stdout
+        v14_keys[name] = said.strip().rsplit(": ", 1)[-1]
+    mig = [entry("E2E Mig 1", 1.0, 1.0, system="E2E Mig", system_address=7001, terrain="hills"),
+           entry("E2E Mig 1", 1.0, 1.0, system="E2E Mig", system_address=7002, terrain="flat"),
+           entry("E2E Mig 2", 2.0, 2.0, system="E2E Mig", system_address=7001),
+           entry("E2E Mig 3", 3.0, 3.0, system="E2E Mig NoAddr")]
+    proc, base = start_server(v14, v14_env, "server_v14.log")
+    stored = requests.post(base + "/submit", json={"access_key": v14_keys["Ann"], "deposits": mig}, timeout=10).json()
+    before = requests.post(base + "/submit", json={"access_key": v14_keys["Bob"], "deposits": [], "after": 0},
+                           timeout=10).json().get("deposits", [])
+    stop_server(proc)
+    check("3b v1.4.0: Ann's 4 entries stored as 4 deposits (address 7001 / 7002 apart)",
+          stored.get("new") == 4 and len(before) == 4, f"{stored} {len(before)}")
+    v14_db = os.path.join(OUT, "v1_4_0_upgraded", "ed_deposits.db")     # own folder: its backups/ not check 21's
+    os.makedirs(os.path.dirname(v14_db))
+    shutil.copy(v14_env["DEPOSITS_DB"], v14_db)
+    mig_env = dict(env, DEPOSITS_DB=v14_db)
+    early = subprocess.run([VPY, "-c", "import deposits_server"], cwd=EXAMPLE, env=mig_env, capture_output=True, text=True)
+    check("3b server on the 1.4.0 db refuses to start, names upgrade and what it does",
+          early.returncode != 0 and "deposits_cli.py upgrade" in early.stderr and "move deposit.terrain" in early.stderr,
+          early.stderr.strip()[-200:])
+    code, said = cli("upgrade", env=mig_env)
+    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 1.5.0",
+          code == 0 and "1 same-named systems split off" in said and "1 split off per system" in said
+          and "db_version: before 1.5.0 -> 1.5.0" in said, said.strip().replace("\n", " | ")[-400:])
+    with sqlite3.connect(v14_db) as conn:
+        systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
+        bodies = conn.execute("SELECT b.name, s.address FROM body b JOIN system s ON s.id = b.system_id "
+                              "ORDER BY b.name, s.address").fetchall()
+        roles = dict(conn.execute("SELECT c.name, r.name FROM commander c JOIN role r ON r.id = c.role_id"))
+        left = {t: {c[1] for c in conn.execute(f"PRAGMA table_info({t})")} & {"system_address", "terrain", "role"}
+                for t in ("deposit", "commander")}
+        sane = conn.execute("SELECT count(*) FROM deposit d JOIN body b ON b.id = d.body_id "
+                            "WHERE b.system_id IS NOT d.system_id").fetchone()[0]
+        version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
+    again_code, again = cli("upgrade", env=mig_env)
+    with sqlite3.connect(v14_db) as conn:
+        again_rows = conn.execute("SELECT count(*) FROM deposit").fetchone()[0]
+        again_systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
+    check("3b db_version 1.5.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
+          version == [("1.5.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
+          and again_rows == 4 and again_systems == systems, f"{version} {again.strip()[-120:]!r} {again_rows}")
+    check("3b systems: E2E Mig twice (7001, 7002), E2E Mig NoAddr without",
+          systems == [("E2E Mig", 7001), ("E2E Mig", 7002), ("E2E Mig NoAddr", None)], str(systems))
+    check("3b bodies: E2E Mig 1 in both systems, every deposit's body in the deposit's system",
+          bodies == [("E2E Mig 1", 7001), ("E2E Mig 1", 7002), ("E2E Mig 2", 7001), ("E2E Mig 3", None)] and sane == 0,
+          f"{bodies} mismatched {sane}")
+    check("3b roles kept (Ann admin, Bob user); old columns gone", roles == {"Ann": "admin", "Bob": "user"}
+          and left == {"deposit": set(), "commander": set()}, f"{roles} {left}")
+    proc, base = start_server(EXAMPLE, mig_env, "server_v15.log")
+    after = requests.post(base + "/submit", json={"access_key": v14_keys["Bob"], "deposits": [], "after": 0},
+                          timeout=10).json().get("deposits", [])
+    resent = requests.post(base + "/submit", json={"access_key": v14_keys["Ann"], "deposits": mig}, timeout=10).json()
+    stop_server(proc)
+    keep = ("id", "system", "body", "system_address", "terrain", "spotted_by", "rev")
+    pick = lambda page: sorted(tuple(d.get(k) for k in keep) for d in page)     # noqa: E731
+    check("3b download after upgrade equals the 1.4.0 one (id, system, body, address, terrain, spotter, rev)",
+          pick(after) == pick(before) and len(after) == 4, f"{pick(before)} | {pick(after)}")
+    check("3b Ann's 4 entries again: all same", resent.get("same") == 4, str(resent))
 
     # 4. CLI commanders.
     keys = {}
@@ -731,29 +819,66 @@ def main():
     def gina(*entries, **extra):
         return requests.post(url, json={"access_key": keys["Gina"], "deposits": list(entries), **extra}, timeout=10)
 
-    a = gina(entry("E2E Addr", 5.0, 5.0, system_address=111))
-    b = gina(entry("E2E Addr", 5.0, 5.0, system_address=222))
-    c = gina(entry("E2E Addr", 5.0, 5.0))
+    a = gina(entry("E2E Addr", 5.0, 5.0, system="E2E Addr Sys", system_address=111))
+    b = gina(entry("E2E Addr", 5.0, 5.0, system="E2E Addr Sys", system_address=222))
+    c = gina(entry("E2E Addr", 5.0, 5.0, system="E2E Addr Sys"))
     addr_rows = [x for x in rows(db) if x["body"] == "E2E Addr"]
-    check("22 same body/spot, address 111 then 222: two deposits; without an address: no third",
-          [r.json().get("new") for r in (a, b, c)] == [1, 1, 0] and len(addr_rows) == 2,
-          f"{[r.text[:60] for r in (a, b, c)]}, {len(addr_rows)} rows")
-    gina(entry("E2E Addr Late", 5.0, 6.0))
+    with sqlite3.connect(db) as conn:
+        named = conn.execute("SELECT address FROM system WHERE name = 'E2E Addr Sys' ORDER BY id").fetchall()
+    check("22 same body/spot, address 111 then 222: two deposits, two system rows; without an address: no third",
+          [r.json().get("new") for r in (a, b, c)] == [1, 1, 0] and len(addr_rows) == 2 and named == [(111,), (222,)],
+          f"{[r.text[:60] for r in (a, b, c)]}, {len(addr_rows)} rows, systems {named}")
+    only = gina(entry("E2E Addr Only2", 6.0, 6.0, system="E2E Addr Sys", system_address=222))
+    bare = gina(entry("E2E Addr Only2", 6.0, 6.0, system="E2E Addr Sys"))
+    check("22 a deposit only on the second same-named system (222): the upload without an address finds it",
+          only.json().get("new") == 1 and bare.json().get("same") == 1, f"{only.text[:60]} | {bare.text[:60]}")
+    gina(entry("E2E Addr Late", 5.0, 6.0, system="E2E Late Sys"))
     top = gina().json()["rev"]
-    filled = gina(entry("E2E Addr Late", 5.0, 6.0, system_address=333))
+    filled = gina(entry("E2E Addr Late", 5.0, 6.0, system="E2E Late Sys", system_address=333))
     page = gina(after=top).json().get("deposits", [])
-    check("22 address sent later fills the stored row, raises rev, comes down in the download",
+    check("22 address sent later fills the system row, raises rev, comes down in the download",
           filled.json().get("changed") == 1 and [d.get("system_address") for d in page if d["body"] == "E2E Addr Late"] == [333],
           f"{filled.text[:80]} | {[(d['body'], d.get('system_address')) for d in page]}")
-    huge = gina(entry("E2E Addr Huge", 5.0, 7.0, system_address=2 ** 63))
+    huge = gina(entry("E2E Addr Huge", 5.0, 7.0, system="E2E Huge Sys", system_address=2 ** 63))
     conn = sqlite3.connect(db)
-    huge_addr = conn.execute("SELECT d.system_address FROM deposit d JOIN body b ON b.id = d.body_id "
-                             "WHERE b.name = 'E2E Addr Huge'").fetchall()
-    cols = {c[1] for c in conn.execute("PRAGMA table_info(deposit)")}
+    huge_addr = conn.execute("SELECT s.address FROM deposit d JOIN body b ON b.id = d.body_id "
+                             "JOIN system s ON s.id = d.system_id WHERE b.name = 'E2E Addr Huge'").fetchall()
+    cols = {t: {c[1] for c in conn.execute(f"PRAGMA table_info({t})")} for t in ("deposit", "system", "body")}
     conn.close()
     check("22 address 2^63: entry stored, address dropped", huge.json().get("new") == 1 and huge_addr == [(None,)],
           f"{huge.text[:80]} {huge_addr}")
-    check("22 upgraded pre-8.0.0 db has the system_address column", "system_address" in cols, str(sorted(cols)))
+    check("22 upgraded pre-8.0.0 db: address on system, journal_id on body, none on deposit",
+          "address" in cols["system"] and "journal_id" in cols["body"] and "system_address" not in cols["deposit"],
+          str({t: sorted(c) for t, c in cols.items()}))
+
+    # 22b. body_id (journal BodyID, plugin 8.1.1): the body of a system is found by it, name or not.
+    bid = dict(system="E2E Bid Sys", system_address=444)
+    first = gina(entry("E2E Bid", 5.0, 8.0, body_id=7, **bid))
+    renamed = gina(entry("E2E Bid renamed", 5.0, 8.0, body_id=7, **bid))
+    other = gina(entry("E2E Bid", 5.0, 8.0, body_id=8, **bid))
+    with sqlite3.connect(db) as conn:
+        bid_bodies = conn.execute("SELECT b.name, b.journal_id FROM body b JOIN system s ON s.id = b.system_id "
+                                  "WHERE s.name = 'E2E Bid Sys' ORDER BY b.journal_id").fetchall()
+    check("22b body_id 7 again under another body name: same deposit, no body row for the new name; "
+          "body_id 8 under the old name: another body",
+          [r.json().get(k) for r, k in ((first, "new"), (renamed, "same"), (other, "new"))] == [1, 1, 1]
+          and bid_bodies == [("E2E Bid", 7), ("E2E Bid", 8)],
+          f"{[r.text[:70] for r in (first, renamed, other)]} {bid_bodies}")
+    gina(entry("E2E Bid Late", 5.0, 9.0, **bid))
+    top = gina().json()["rev"]
+    late = gina(entry("E2E Bid Late", 5.0, 9.0, body_id=9, **bid))
+    page = gina(after=top).json().get("deposits", [])
+    big = gina(entry("E2E Bid Big", 5.0, 10.0, body_id=10_001, **bid))
+    edge = gina(entry("E2E Bid Edge", 5.0, 11.0, body_id=10_000, **bid))
+    with sqlite3.connect(db) as conn:
+        big_id = conn.execute("SELECT name, journal_id FROM body WHERE name IN ('E2E Bid Big', 'E2E Bid Edge') "
+                              "ORDER BY name").fetchall()
+    check("22b body_id sent later fills the body, raises rev, comes down in the download; 10001 stored without, "
+          "10000 with",
+          late.json().get("changed") == 1 and [d.get("body_id") for d in page if d["body"] == "E2E Bid Late"] == [9]
+          and big.json().get("new") == 1 and edge.json().get("new") == 1
+          and big_id == [("E2E Bid Big", None), ("E2E Bid Edge", 10_000)],
+          f"{late.text[:70]} | {[(d['body'], d.get('body_id')) for d in page]} | {big_id}")
 
     # 23. Mined again: mined_again_at newer than the Depleted mark clears it, from any commander.
     def frank(*entries, **extra):
@@ -1193,7 +1318,7 @@ def main():
     # team bookmarks upload marks only, hide list, Reload, upload_data.json version 1 -> one full download.
     _, key_cara = add_cmdr("Cara")
     _, key_dan = add_cmdr("Dan")
-    requests.post(url26, json={"access_key": key_cara, "deposits": [entry("E2E T1", 30.0, 40.0, terrain="hills"),
+    requests.post(url26, json={"access_key": key_cara, "deposits": [entry("E2E T1", 30.0, 40.0, terrain="hills", body_id=3),
                                                                      entry("E2E T2", 31.0, 41.0, terrain="flat")]}, timeout=10)
     saved_paths = database.PATH, upload.UPLOAD_DATA_FILEPATH
     dan_dir = os.path.join(OUT, "dan")
@@ -1210,7 +1335,8 @@ def main():
 
     def server_row(body):
         with sqlite3.connect(first_db) as conn:
-            return conn.execute("SELECT d.id, d.terrain, d.depleted, c.name FROM deposit d JOIN body b ON b.id = d.body_id "
+            return conn.execute("SELECT d.id, t.name, d.depleted, c.name FROM deposit d JOIN body b ON b.id = d.body_id "
+                                "LEFT JOIN terrain t ON t.id = d.terrain_id "
                                 "LEFT JOIN commander c ON c.id = d.depleted_by_id WHERE b.name = ?", (body,)).fetchone()
 
     def dan_round(timeout=8):
@@ -1224,6 +1350,9 @@ def main():
           bool(t1 and t2) and t1["team"] and t2["team"] and isinstance(t1["server_id"], int)
           and t1["terrain"] == "hills" and t2["terrain"] == "flat" and t1["commander"] == "Cara",
           f"{status!r}, {t1 and {k: t1[k] for k in ('team', 'server_id', 'terrain', 'commander')}}")
+    check("27 Dan (8.1.2) takes body_id from the download: T1 3, T2 none",
+          bool(t1 and t2) and t1.get("body_id") == 3 and t2.get("body_id") is None,
+          f"{t1 and t1.get('body_id')}, {t2 and t2.get('body_id')}")
     own = dan("E2E Dan 1")
     check("27 Dan's own bookmark: not team, uploaded with its terrain", own and not own["team"]
           and server_row("E2E Dan 1")[1] == "flat", str(server_row("E2E Dan 1")))
