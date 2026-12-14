@@ -178,8 +178,18 @@ def row_of(bookmark, table):
                      r["lat"], r["lon"])]
 
 
-def plugin_upload(url, key, fresh=True, timeout=60):
-    """One plugin upload round as `key`; fresh: upload_data.json deleted first. The panel status line."""
+def sent():
+    """Bookmarks with a checksum in upload_data.json (uploaded), 0 without the file."""
+    try:
+        data = json.loads(upload.UPLOAD_DATA_FILEPATH.read_text(encoding="utf-8"))
+        return len(data.get("uploaded_bookmark_checksums") or {})
+    except (OSError, ValueError):
+        return 0
+
+
+def plugin_upload(url, key, fresh=True, timeout=60, until=None):
+    """One plugin upload round as `key`; fresh: upload_data.json deleted first. The panel status line.
+    `until`: also done when it returns True (status can end on 429: idle checks every 0.5 s are 120/min)."""
     if fresh and upload.UPLOAD_DATA_FILEPATH.exists():
         upload.UPLOAD_DATA_FILEPATH.unlink()
     config.set(upload.UPLOAD_URL_KEY, url)
@@ -187,7 +197,7 @@ def plugin_upload(url, key, fresh=True, timeout=60):
     core = upload.UploadCore()
     core.update(True)
     wait_for(lambda: core.status_msg.endswith(("uploaded", "received")) or "Settings" in core.status_msg
-             or "Contact" in core.status_msg or "log" in core.status_msg, timeout)
+             or "Contact" in core.status_msg or "log" in core.status_msg or (until and until()), timeout)
     time.sleep(0.8)                             # one more check interval: a second round would show here
     status = core.status_msg                    # update(False) clears it
     core.update(False)
@@ -282,7 +292,7 @@ def main():
     with sqlite3.connect(db) as conn:
         roles = {r[0] for r in conn.execute("SELECT r.name FROM commander c JOIN role r ON r.id = c.role_id")}
         version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
-    check("2 upgrade: commanders get role user, db_version 1.5.0", roles == {"user"} and version == [("1.5.0",)],
+    check("2 upgrade: commanders get role user, db_version 1.6.0", roles == {"user"} and version == [("1.6.0",)],
           f"{roles} {version}")
     cli("upgrade", env=env)
     check("2 second upgrade: revs unchanged", [r["rev"] for r in rows(db)] == revs, str([r["rev"] for r in rows(db)]))
@@ -335,9 +345,9 @@ def main():
           early.returncode != 0 and "deposits_cli.py upgrade" in early.stderr and "move deposit.terrain" in early.stderr,
           early.stderr.strip()[-200:])
     code, said = cli("upgrade", env=mig_env)
-    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 1.5.0",
+    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 1.6.0",
           code == 0 and "1 same-named systems split off" in said and "1 split off per system" in said
-          and "db_version: before 1.5.0 -> 1.5.0" in said, said.strip().replace("\n", " | ")[-400:])
+          and "db_version: before 1.5.0 -> 1.6.0" in said, said.strip().replace("\n", " | ")[-400:])
     with sqlite3.connect(v14_db) as conn:
         systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
         bodies = conn.execute("SELECT b.name, s.address FROM body b JOIN system s ON s.id = b.system_id "
@@ -352,8 +362,8 @@ def main():
     with sqlite3.connect(v14_db) as conn:
         again_rows = conn.execute("SELECT count(*) FROM deposit").fetchone()[0]
         again_systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
-    check("3b db_version 1.5.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
-          version == [("1.5.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
+    check("3b db_version 1.6.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
+          version == [("1.6.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
           and again_rows == 4 and again_systems == systems, f"{version} {again.strip()[-120:]!r} {again_rows}")
     check("3b systems: E2E Mig twice (7001, 7002), E2E Mig NoAddr without",
           systems == [("E2E Mig", 7001), ("E2E Mig", 7002), ("E2E Mig NoAddr", None)], str(systems))
@@ -429,21 +439,31 @@ def main():
 
     # 7. Alice resends everything.
     n_rows, max_rev = len(rows(db)), max(r["rev"] for r in rows(db))
-    status = plugin_upload(url, keys["Alice"])
-    check("7 Alice resend: same rows, max rev unchanged",
-          len(rows(db)) == n_rows and max(r["rev"] for r in rows(db)) == max_rev,
-          f"{status}; rows {len(rows(db))}/{n_rows}, max rev {max(r['rev'] for r in rows(db))}/{max_rev}")
+    revs_before = {r["id"]: r["rev"] for r in rows(db)}
+    # Rows 2+ bookmarks map to (bookmarks within 100 m of each other): each resend writes both, the row's
+    # values alternate and its rev rises. Every other row keeps its rev.
+    shared = collections.Counter(r["id"] for m in marks for r in row_of(m, table))
+    clustered = {row_id for row_id, n in shared.items() if n > 1}
+    status = plugin_upload(url, keys["Alice"], timeout=180, until=lambda: sent() >= len(marks))
+    moved = {r["id"] for r in rows(db) if r["rev"] != revs_before.get(r["id"])}
+    check("7 Alice resend: every bookmark sent, same rows, a new rev only on rows 2+ bookmarks map to",
+          sent() >= len(marks) and len(rows(db)) == n_rows and moved <= clustered,
+          f"{status}; rows {len(rows(db))}/{n_rows}, new rev on {len(moved)} rows, {len(moved - clustered)} "
+          f"outside the {len(clustered)} clustered; max rev {max(r['rev'] for r in rows(db))}/{max_rev}")
+    max_rev = max(r["rev"] for r in rows(db))
 
     # 8. Bob uploads the same bookmarks.
-    status = plugin_upload(url, keys["Bob"])
+    status = plugin_upload(url, keys["Bob"], timeout=180)
     table = [r for r in rows(db) if r["spotter"] != "Jack Sparrow"]
     check("8 Bob: same rows, spotter still Alice",
           len(rows(db)) == n_rows and all(r["spotter"] == "Alice" for r in table), status)
 
     # 9. Bob marks X depleted; changes Y's rigs, density and moves it 50 m. X, Y, Z: bookmarks alone on
     # their row, not depleted, with a planet radius (50 m must stay inside the 100 m match).
-    single = [m for m in marks if len(row_of(m, table)) == 1 and not m["depleted"] and m["planet_radius"]
-              and sum(1 for o in marks if row_of(o, table) == row_of(m, table)) == 1]
+    hits = {m["id"]: tuple(r["id"] for r in row_of(m, table)) for m in marks}     # row_of once: 2500 x 2500
+    shared = collections.Counter(hits.values())
+    single = [m for m in marks if len(hits[m["id"]]) == 1 and not m["depleted"] and m["planet_radius"]
+              and shared[hits[m["id"]]] == 1]
     if len(single) < 3:
         check("9 three bookmarks alone on their row (premise)", False, f"{len(single)}")
         return
@@ -472,7 +492,8 @@ def main():
     new_amount = "Low" if z["amount"] != "Low" else "Medium"
     set_bookmark(z["id"], amount=new_amount)
     rev_before = max(r["rev"] for r in rows(db))
-    status = plugin_upload(url, keys["Alice"])
+    revs_before = {r["id"]: r["rev"] for r in rows(db)}
+    status = plugin_upload(url, keys["Alice"], timeout=180, until=lambda: sent() >= len(marks))
     now = {r["id"]: r for r in rows(db)}
     y_now = now[y_row["id"]]
     check("10 Alice's rigs and density stored with a new rev, position kept",
@@ -483,8 +504,10 @@ def main():
           now[z_row["id"]]["amount"] == new_amount and now[z_row["id"]]["rev"] > rev_before, str(now[z_row["id"]]))
     check("10 Alice's 'not depleted' does not clear the mark", now[x_row["id"]]["depleted"] == 1,
           str(now[x_row["id"]]))
-    check("10 only Y and Z changed: max rev + 2", max(r["rev"] for r in rows(db)) == rev_before + 2,
-          f"{max(r['rev'] for r in rows(db))} vs {rev_before}")
+    moved = {i for i, r in now.items() if r["rev"] != revs_before.get(i)} - {y_row["id"], z_row["id"]}
+    check("10 every bookmark sent; a new rev only on Y, Z and rows 2+ bookmarks map to (full resend)",
+          sent() >= len(marks) and moved <= clustered, f"{sent()}/{len(marks)} sent, {len(moved - clustered)} "
+          f"other rows with a new rev"),
 
     # 9b. Bob's second upload (upload_data.json kept) used his upload token.
     check("9 Bob's upload with upload_data.json kept went in with his upload token",
@@ -879,6 +902,54 @@ def main():
           and big.json().get("new") == 1 and edge.json().get("new") == 1
           and big_id == [("E2E Bid Big", None), ("E2E Bid Edge", 10_000)],
           f"{late.text[:70]} | {[(d['body'], d.get('body_id')) for d in page]} | {big_id}")
+
+    # 22c. One body, one radius (1.6.0): a deposit without planet_radius takes the body's, an upload with one
+    # fills the others (new rev, downloaded), matching uses the body's radius, upgrade fills old rows.
+    rad = dict(system="E2E Rad Sys", system_address=555)
+
+    def rad_rows():
+        with sqlite3.connect(db) as conn:
+            return conn.execute("SELECT m.name, d.planet_radius FROM deposit d JOIN body b ON b.id = d.body_id "
+                                "JOIN material m ON m.id = d.material_id WHERE b.name = 'E2E Rad' "
+                                "ORDER BY m.name").fetchall()
+    gina(entry("E2E Rad", 1.0, 1.0, planet_radius=None, **rad))                        # Monazite, body has none
+    lone = rad_rows()
+    top = gina().json()["rev"]
+    gina(entry("E2E Rad", 2.0, 2.0, material="Bromellite", **rad))                     # 2,000,000 m
+    page = gina(after=top).json().get("deposits", [])
+    gina(entry("E2E Rad", 3.0, 3.0, material="Grandidierite", planet_radius=None, **rad))
+    check("22c first deposit of a body without radius: none; an upload with one fills it (new rev, in the download); "
+          "a later one without takes the body's",
+          lone == [("Monazite", None)]
+          and [(d["material"], d.get("planet_radius")) for d in page if d["body"] == "E2E Rad"]
+          == [("Monazite", 2_000_000.0), ("Bromellite", 2_000_000.0)]
+          and rad_rows() == [("Bromellite", 2e6), ("Grandidierite", 2e6), ("Monazite", 2e6)],
+          f"{lone} | {[(d['material'], d.get('planet_radius')) for d in page]} | {rad_rows()}")
+    with sqlite3.connect(db) as conn:                   # a row from before 1.6.0: no radius, its body has one
+        conn.execute("UPDATE deposit SET planet_radius = NULL WHERE body_id = (SELECT id FROM body "
+                     "WHERE name = 'E2E Rad') AND material_id = (SELECT id FROM material WHERE name = 'Monazite')")
+    step = 50 / 2_000_000 * 180 / math.pi                                               # 50 m in degrees
+    moved = gina(entry("E2E Rad", 1.0 + step, 1.0, planet_radius=None, **rad))
+    count = sum(1 for name, _ in rad_rows() if name == "Monazite")
+    check("22c 50 m away, no radius on the upload or the row: matched through the body's radius, no second deposit",
+          moved.json().get("new") == 0 and count == 1, f"{moved.text[:80]} Monazite rows {count}")
+    old = os.path.join(OUT, "radius_upgrade", "ed_deposits.db")                        # own folder: own backups/
+    os.makedirs(os.path.dirname(old))
+    with sqlite3.connect(db) as source, sqlite3.connect(old) as copy:
+        source.backup(copy)
+    with sqlite3.connect(old) as conn:
+        conn.execute("UPDATE deposit SET planet_radius = NULL WHERE body_id = (SELECT id FROM body "
+                     "WHERE name = 'E2E Rad') AND material_id = (SELECT id FROM material WHERE name = 'Monazite')")
+        old_top = conn.execute("SELECT MAX(rev) FROM deposit").fetchone()[0]
+    code, said = cli("upgrade", env=dict(env, DEPOSITS_DB=old))
+    with sqlite3.connect(old) as conn:
+        filled = conn.execute("SELECT d.planet_radius, d.rev FROM deposit d JOIN body b ON b.id = d.body_id "
+                              "JOIN material m ON m.id = d.material_id "
+                              "WHERE b.name = 'E2E Rad' AND m.name = 'Monazite'").fetchall()
+    check("22c upgrade on a db with a radius-less row: filled from its body, rev above the old top, said so",
+          code == 0 and filled and filled[0][0] == 2e6 and filled[0][1] > old_top
+          and "planet_radius taken from another deposit of the same body: " in said,
+          f"{code} {filled} top {old_top} | {said.strip()[-160:]}")
 
     # 23. Mined again: mined_again_at newer than the Depleted mark clears it, from any commander.
     def frank(*entries, **extra):
@@ -1407,9 +1478,11 @@ def main():
     _, first = dan_round()
     data = json.loads(upload.UPLOAD_DATA_FILEPATH.read_text(encoding="utf-8"))
     _, second = dan_round()
-    check("27 upload_data.json from 8.0.0 (version 1): downloads from rev 0 once (server id filled again), saved as 2",
-          dan("E2E T1")["server_id"] == t1["server_id"] and data["version"] == 2 and "Download:" in first
-          and "Download:" not in second, f"{dan('E2E T1')['server_id']}, second round {second.count('Download:')} downloads")
+    check("27 upload_data.json from 8.0.0 (version 1): downloads from rev 0 once (server id filled again), saved as the "
+          f"plugin's version ({upload.UPLOAD_DATA_VERSION})",
+          dan("E2E T1")["server_id"] == t1["server_id"] and data["version"] == upload.UPLOAD_DATA_VERSION
+          and "Download:" in first
+          and "Download:" not in second, f"{dan('E2E T1')['server_id']}, version {data['version']}, second round {second.count('Download:')} downloads")
     team.hide(999999)
     plugin_upload(url26 + "?other", key_dan, fresh=False, timeout=8)
     check("27 Server URL changed: hide list emptied (server ids are per server)", not team.hidden(), str(team.hidden()))

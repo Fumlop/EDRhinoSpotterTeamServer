@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.0
+
+Run `upgrade` (the update does): it fills radii and removes duplicates once. [docs/MIGRATION.md](docs/MIGRATION.md#d-from-150-to-160), [docs/DEDUPE.md](docs/DEDUPE.md).
+
+- One body, one radius: a deposit uploaded without `planet_radius` takes the radius of another deposit on its body; an upload with one fills every deposit of the body that has none (new rev each, downloaded). 100 m matching uses the body's radius when the upload has none (before: only the same lat/lon to 4 decimals, so uploads from bookmarks without a radius stored duplicates). `upgrade` fills existing rows once.
+- `deposits_cli.py dedupe [--apply]`: deposits of one body + material within 100 m listed (kept / deleted, distance) on screen and in `dedupe-<UTC time>.log` beside the db. Kept: active over depleted, then most fields set, then oldest. `--apply` (server stopped): backup, the others marked deleted with a new rev, then the kept one a new rev; clients get `deleted: true` and remove them with Settings > Remove bookmarks deleted on server.
+- `upgrade` runs `dedupe --apply` once (`setting` `dedupe_done`) after the radius fill; removed again in a later release. Its hard merge of duplicates now only takes rows without `rev` (data from before 1.0.0, never downloaded).
+- `db_version` `1.6.0`: the server refuses to start until `upgrade` ran. `upgrade` refuses while the server answers on `PORT` (it now writes revs).
+- E2E: `e2e/dedupe_e2e.py` (premise `e2e/dedupe.md`): a server filled with the plugin's live bookmarks, dry run, backup, apply, client download and removal, full download again, re-import. `deposits_server_e2e.py` 171/172 (check 27 expected `upload_data.json` version 2; plugin 8.2.0 writes 3, expectation fixed after the run), new check 22c (body radius); checks 7 and 10 allow a new rev on rows 2+ of one commander's bookmarks map to and wait until every bookmark is sent (idle checks every 0.5 s hit the 120/min limit); check 9 premise linear in the bookmarks (hung at 2571). `dedupe_e2e.py` 26/26.
+
 ## 1.5.0
 
 Run `upgrade` (the update does): it moves data between tables. Step by step: [docs/MIGRATION.md](docs/MIGRATION.md).

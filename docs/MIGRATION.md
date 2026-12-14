@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (1.5.0) without
+How to bring a running team server to the newest release (1.6.0) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -14,6 +14,7 @@ downloads keep working across every step below.
 | `create_tables.py`, `add_new_commander.py` in the folder; no `deposits_cli.py` | the example before 8.0.0 (`examples/deposits_server` in the plugin repo) | [A](#a-from-the-example-before-800) |
 | Server log `update check: 1.0.0 is current` (or 1.1.0, 1.2.0, 1.3.0); from 1.1.0 also the admin page footer `version 1.x.0` | 1.0.0 to 1.3.0 | [B](#b-from-100-to-130) |
 | Log `update check: 1.4.0 is current`; admin page `version 1.4.0` | 1.4.0 | [C](#c-from-140-to-150) |
+| Log `update check: 1.5.0 is current`; admin page `version 1.5.0` | 1.5.0 | [D](#d-from-150-to-160) |
 
 `upgrade` always takes the database straight to the newest schema, from any
 older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
@@ -37,6 +38,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 | 1.2.0 | `deposit.terrain`, `deposit.depleted_by_id`, `commander.deleted_time` | `upgrade` |
 | 1.3.0 | `commander.trial_until` | `upgrade` |
 | 1.4.0 | none | - |
+| 1.6.0 | no schema change; `deposit.planet_radius` filled from the body's other deposits; duplicates within 100 m marked deleted once (`setting` `dedupe_done`); `db_version` = `1.6.0` | `upgrade` |
 | 1.5.0 | tables `role`, `terrain`; `commander.role` -> `role_id`, `deposit.terrain` -> `terrain_id`, `deposit.system_address` -> `system.address`; `body` gets `system_id` and `journal_id` (journal BodyID); `system.name` and `body.name` no longer unique; `setting` `db_version` = `1.5.0` | `upgrade` |
 
 From 1.5.0 on, `setting` `db_version` says which schema a database has:
@@ -131,6 +133,25 @@ Merged duplicates: 0 rows removed, 526 deposits, 0 given a rev
 Your own SQL or scripts on the database: `deposit.system_address`,
 `deposit.terrain` and `commander.role` are gone. Join `system.address`,
 `terrain.name` and `role.name` instead (schema: README, Database schema).
+
+## D. From 1.5.0 to 1.6.0
+
+Run the update (`./update.sh` or `update.bat`); it runs `upgrade`. New lines in
+its output:
+
+```
+planet_radius taken from another deposit of the same body: 412
+db_version: 1.5.0 -> 1.6.0
+Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
+70 groups, 74 deposits deleted, once (setting dedupe_done); list: /srv/deposits_server/dedupe-20261215-101500.log
+```
+
+- `planet_radius taken ...`: deposits uploaded without a radius got their
+  body's; each has a new rev, so every commander downloads them once.
+- `... deposits deleted, once`: duplicates (same body + material within 100 m)
+  marked deleted; the log lists kept and deleted ones. Commanders remove theirs
+  with Settings > Remove bookmarks deleted on server. Details and undo:
+  [DEDUPE.md](DEDUPE.md). A second `upgrade` does not run it again.
 
 ## If something goes wrong
 

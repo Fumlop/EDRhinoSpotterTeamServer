@@ -270,7 +270,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '1.5.0'
+DB_VERSION = '1.6.0'
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
