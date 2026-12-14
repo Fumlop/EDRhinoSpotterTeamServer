@@ -3,11 +3,12 @@
     .venv/Scripts/python.exe e2e/requests_e2e.py      (Linux: .venv/bin/python)
 
 Ports and admin password from .env (PORT, ADMIN_PORT, ADMIN_PASSWORD; defaults 9000, 9001). The data stays
-in the server's db. Writes e2e/out/requests-<timestamp>/report.txt. Exit code 1 on a failure.
+in the server's db. Writes e2e/out/requests_e2e/report.txt. Exit code 1 on a failure.
 """
 import base64
 import json
 import os
+import e2eout
 import re
 import sqlite3
 import sys
@@ -26,7 +27,7 @@ ADMIN = f"http://127.0.0.1:{deposits_config.get('ADMIN_PORT', 9001)}"
 PASSWORD = deposits_config.get('ADMIN_PASSWORD', '')
 DB = deposits_config.get('DEPOSITS_DB', os.path.join(os.path.dirname(HERE), 'ed_deposits.db'))   # as deposits_orm.DB_FILEPATH
 RUN = time.strftime("%H%M%S")
-OUT = os.path.join(HERE, "out", f"requests-{time.strftime('%Y%m%d-%H%M%S')}")
+OUT = e2eout.fresh(__file__)
 lines, failed = [], 0
 
 

@@ -1,7 +1,7 @@
 # E2E: `deposits_cli.py import` (team server 1.4.0)
 
 Harness: `e2e/import_e2e.py`, run with this repo's venv. A scratch db and `.env` in
-`e2e/out/import-<timestamp>/`; the real CLI as a subprocess, the real server (uvicorn) for the
+`e2e/out/import_e2e/`; the real CLI as a subprocess, the real server (uvicorn) for the
 upload before and the download after. The repo's `.env`, db and `server.pid` are not read or written.
 
 Input: a JSON file, a list of entries in the `/submit` format (README, Porting your own data);

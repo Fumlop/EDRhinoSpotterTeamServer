@@ -2,13 +2,14 @@
 
     .venv/Scripts/python.exe e2e/make_docs_images.py
 
-Starts this server on free ports with a db and .env in e2e/out/docs-<timestamp>/, adds made-up commanders
+Starts this server on free ports with a db and .env in e2e/out/make_docs_images/, adds made-up commanders
 and deposits, renders the admin pages with headless Microsoft Edge (no window on screen). The repo's .env,
 db and server.pid are not read or written. Read the pngs back before committing them.
 """
 import base64
 import json
 import os
+import e2eout
 import pathlib
 import re
 import shutil
@@ -21,7 +22,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-OUT = os.path.join(HERE, "out", f"docs-{time.strftime('%Y%m%d-%H%M%S')}")
+OUT = e2eout.fresh(__file__)
 VPY = os.path.join(REPO, ".venv", "Scripts", "python.exe")
 EDGE = shutil.which("msedge") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PASSWORD = "docs-images-Password-1"
@@ -73,7 +74,6 @@ def render(admin, path, name, opened=0, height=1000):
 
 
 def main():
-    os.makedirs(OUT)
     os.makedirs(os.path.join(REPO, "docs"), exist_ok=True)
     port, admin_port = free_port(), free_port()
     env_file = os.path.join(OUT, "docs.env")

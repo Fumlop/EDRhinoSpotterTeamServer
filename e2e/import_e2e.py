@@ -2,10 +2,11 @@
 
     .venv/Scripts/python.exe e2e/import_e2e.py      (Linux: .venv/bin/python)
 
-Writes e2e/out/import-<timestamp>/report.txt, the import file, CLI outputs, server logs. Exit code 1 on a failure.
+Writes e2e/out/import_e2e/report.txt, the import file, CLI outputs, server logs. Exit code 1 on a failure.
 """
 import json
 import os
+import e2eout
 import socket
 import sqlite3
 import subprocess
@@ -16,7 +17,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 VPY = os.path.join(REPO, ".venv", "Scripts", "python.exe") if os.name == "nt" else os.path.join(REPO, ".venv", "bin", "python")
-OUT = os.path.join(HERE, "out", f"import-{time.strftime('%Y%m%d-%H%M%S')}")
+OUT = e2eout.fresh(__file__)
 lines, failed = [], 0
 
 
@@ -98,7 +99,6 @@ def state():
 
 
 def main():
-    os.makedirs(OUT)
     open(ENV["DEPOSITS_ENV"], "w").close()
     cli("init", name="init")
     _, added = cli("add", "CMDR Ann", name="add")

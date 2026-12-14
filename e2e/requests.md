@@ -6,7 +6,7 @@ password from `ADMIN_PASSWORD` in `.env`. No plugin: each step is the JSON a plu
 by hand. Run it against a local dev server only, never a team's live one: the data stays in that
 server's db for a look in the admin UI (no temp db, by design); names carry the run time
 (`E2E Req <HHMMSS> ...`), so runs do not collide.
-Output: `e2e/out/requests-<timestamp>/report.txt`, one line per request with the answer.
+Output: `e2e/out/requests_e2e/report.txt`, one line per request with the answer.
 
 ## Ways it can fail
 
