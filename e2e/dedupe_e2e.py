@@ -2,7 +2,7 @@
 
 Run with the plugin's Python (3.13, requests):  python e2e/dedupe_e2e.py
 Needs: .venv in this repo; the plugin checkout in PLUGIN_DIR (default the EDMC plugins folder); the plugin's live db
-(copied, never written). Writes e2e/out/dedupe-<timestamp>/report.txt, dedupe logs, server.log, upload.log.
+(copied, never written). Writes e2e/out/dedupe_e2e/report.txt, dedupe logs, server.log, upload.log.
 Exit code 1 on a failure.
 """
 
@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import e2eout
 import re
 import shutil
 import socket
@@ -28,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 PLUGIN = os.environ.get("PLUGIN_DIR") or os.path.join(os.environ["LOCALAPPDATA"], "EDMarketConnector", "plugins", "RhinoSpotter")
 VPY = os.environ.get("DEPOSITS_VPY") or os.path.join(REPO, ".venv", "Scripts", "python.exe")
-OUT = os.path.join(HERE, "out", "dedupe-" + time.strftime("%Y%m%d-%H%M%S"))
+OUT = e2eout.fresh(__file__)
 LIVE_DB = os.path.join(os.environ["LOCALAPPDATA"], "RhinoSpotter", "db", "rhinospotter.db")
 os.makedirs(os.path.join(OUT, "RhinoSpotter", "db"))
 os.makedirs(os.path.join(OUT, "server"))

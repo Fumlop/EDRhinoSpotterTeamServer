@@ -5,11 +5,12 @@
 
 Uploads every bookmark of a copy of the plugin's live db (LOCALAPPDATA = run folder; the live db and
 upload_data.json are never written) to http://127.0.0.1:PORT/submit, then a second round (nothing new), then
-checks the team download. Server state is read from DEPOSITS_DB. Writes e2e/out/plugin-<timestamp>/report.txt;
+checks the team download. Server state is read from DEPOSITS_DB. Writes e2e/out/plugin_live_e2e/report.txt;
 the key appears only as its first 4 characters. Exit code 1 on a failure.
 """
 import logging
 import os
+import e2eout
 import shutil
 import sqlite3
 import sys
@@ -25,7 +26,7 @@ KEY = os.environ.get("RS_KEY", "")
 PLUGIN = os.environ.get("PLUGIN_DIR") or os.path.join(os.environ["LOCALAPPDATA"], "EDMarketConnector", "plugins", "RhinoSpotter")
 URL = f"http://127.0.0.1:{deposits_config.get('PORT', 9000)}/submit"
 DB = deposits_config.get('DEPOSITS_DB', os.path.join(SERVER, 'ed_deposits.db'))     # as deposits_orm.DB_FILEPATH
-OUT = os.path.join(HERE, "out", f"plugin-{time.strftime('%Y%m%d-%H%M%S')}")
+OUT = e2eout.fresh(__file__)
 LIVE = os.path.join(os.environ["LOCALAPPDATA"], "RhinoSpotter")
 LIVE_FILES = [os.path.join(LIVE, "db", "rhinospotter.db"), os.path.join(LIVE, "upload_data.json")]
 lines, failed = [], 0

@@ -3,7 +3,7 @@
 Run with the plugin's Python (3.13, requests):  python e2e/deposits_server_e2e.py
 Needs: .venv in this repo with requirements.txt; the plugin checkout (github.com/Fumlop/EDRhinoSpotter) in
 PLUGIN_DIR, default %LOCALAPPDATA%/EDMarketConnector/plugins/RhinoSpotter; the plugin's live db (copied, never written).
-Writes e2e/out/<timestamp>/report.txt, server.log, upload.log (gitignored: holds a db copy). Exit code 1 on a failure.
+Writes e2e/out/<harness>/report.txt, server.log, upload.log (gitignored: holds a db copy). Exit code 1 on a failure.
 """
 
 import collections
@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import e2eout
 import pathlib
 import random
 import re
@@ -35,7 +36,7 @@ PLUGIN = os.environ.get("PLUGIN_DIR") or os.path.join(os.environ["LOCALAPPDATA"]
 if not os.path.exists(os.path.join(PLUGIN, "rs_core", "upload.py")):
     sys.exit(f"RhinoSpotter plugin not found in {PLUGIN}: set PLUGIN_DIR to its checkout")
 VPY = os.environ.get("DEPOSITS_VPY") or os.path.join(EXAMPLE, ".venv", "Scripts", "python.exe")   # DEPOSITS_VPY: another server Python
-OUT = os.path.join(HERE, "out", time.strftime("%Y%m%d-%H%M%S"))
+OUT = e2eout.fresh(__file__)
 LIVE_ROOT = os.path.join(os.environ["LOCALAPPDATA"], "RhinoSpotter")
 LIVE_DB = os.path.join(LIVE_ROOT, "db", "rhinospotter.db")
 LIVE_UPLOAD = os.path.join(LIVE_ROOT, "upload_data.json")
@@ -236,6 +237,9 @@ def main():
     open(no_env, "w").close()
     env["DEPOSITS_ENV"] = no_env
     env["PID_FILE"] = os.path.join(OUT, "server.pid")       # nor its server.pid written
+    # Plugin rounds of 2520 bookmarks (51 POSTs + an idle check every 0.5 s) in checks 7, 10, 17
+    # exceed 120/min and wait out 429s; check 16 starts its own server at the default 120.
+    env["RATE_PER_MIN"] = "10000"
     imported = subprocess.run([sys.executable, "-c", "import deposits_server_e2e"], cwd=HERE,
                               capture_output=True, text=True)
     check("0b imported (uvicorn deposits_server_e2e:app): exits, names the test and the server command",
@@ -646,14 +650,18 @@ def main():
     big = json.dumps({"access_key": keys["Dave"], "deposits": [], "pad": "x" * 300_000})
     r = requests.post(url, data=big, headers={"Content-Type": "application/json"}, timeout=10)
     check("16 300 KB body: 413", r.status_code == 413, str(r.status_code))
-    codes = [requests.post(url, json={"access_key": keys["Dave"], "deposits": []}, timeout=10).status_code
+    env_120 = {k: v for k, v in env.items() if k != "RATE_PER_MIN"}       # the default
+    proc_120, base_120 = start_server(EXAMPLE, env_120, "server_120.log")
+    url_120 = base_120 + "/submit"
+    codes = [requests.post(url_120, json={"access_key": keys["Dave"], "deposits": []}, timeout=10).status_code
              for _ in range(121)]
-    check("16 Dave: 121 requests in a minute -> 120 x 200, the 121st 429, Alice unaffected",
-          codes.count(200) == 120 and codes[-1] == 429
-          and requests.post(url, json={"access_key": keys["Alice"], "deposits": []}, timeout=10).status_code == 200,
-          f"200 x {codes.count(200)}, 429 x {codes.count(429)}")
-    r = requests.post(url, json={"access_key": "f" * 32, "deposits": []}, timeout=10)
+    alice = requests.post(url_120, json={"access_key": keys["Alice"], "deposits": []}, timeout=10).status_code
+    check("16 Dave: 121 requests in a minute -> 120 x 200, the 121st 429, Alice unaffected (default RATE_PER_MIN)",
+          codes.count(200) == 120 and codes[-1] == 429 and alice == 200,
+          f"200 x {codes.count(200)}, 429 x {codes.count(429)}, Alice {alice}")
+    r = requests.post(url_120, json={"access_key": "f" * 32, "deposits": []}, timeout=10)
     check("16 unknown key still 401 while Dave is limited", r.status_code == 401, str(r.status_code))
+    stop_server(proc_120)
 
     # 18. Download: Erin's PC (own db, own upload_data.json) gets the team's deposits; her depleted
     # mark reaches Alice's PC; nothing downloaded is sent back.
@@ -986,13 +994,13 @@ def main():
         f.write("# comment\nMAX_BATCH=2\nPAGE = 7\nTOKEN_DAYS=\"3\"\nBACKUPS_KEPT=\n")
     probe = "import deposits_server as s, deposits_util as u; print(s.MAX_BATCH, s.PAGE, u.TOKEN_DAYS, u.BACKUPS_KEPT, s.RATE_PER_MIN)"
     read = subprocess.run([VPY, "-c", probe], cwd=EXAMPLE, capture_output=True, text=True,
-                          env={**env, "DEPOSITS_ENV": env_file, "PAGE": "9"})
+                          env={**env_120, "DEPOSITS_ENV": env_file, "PAGE": "9"})
     check("24 .env read (2, 3), environment wins (PAGE 9), empty and missing keep defaults (14, 120)",
           read.stdout.split() == ["2", "9", "3", "14", "120"], (read.stdout + read.stderr).strip()[-200:])
     with open(env_file, "a", encoding="utf-8") as f:
         f.write("RATE_PER_MIN=lots\n")
     bad = subprocess.run([VPY, "-c", probe], cwd=EXAMPLE, capture_output=True, text=True,
-                         env={**env, "DEPOSITS_ENV": env_file})
+                         env={**env_120, "DEPOSITS_ENV": env_file})
     check("24 RATE_PER_MIN=lots: no start, the message names the key",
           bad.returncode != 0 and "RATE_PER_MIN='lots'" in bad.stderr, bad.stderr.strip()[-160:])
 

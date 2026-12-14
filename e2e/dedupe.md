@@ -1,7 +1,7 @@
 # E2E: `deposits_cli.py dedupe` (team server 1.6.0)
 
 Harness: `e2e/dedupe_e2e.py`, run with the plugin's Python (3.13, requests) like
-`deposits_server_e2e.py`. Writes `e2e/out/dedupe-<timestamp>/` (gitignored: holds a db copy).
+`deposits_server_e2e.py`. Writes `e2e/out/dedupe_e2e/` (gitignored: holds a db copy).
 
 Data: every bookmark of the plugin's live db (copied, never written) imported into a scratch
 server, first without `planet_radius` (uploads before 8.x: 4-decimal matching, duplicates stored),

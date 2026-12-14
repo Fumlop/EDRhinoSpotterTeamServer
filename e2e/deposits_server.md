@@ -8,7 +8,7 @@ folder) on a copy of its live db (LOCALAPPDATA = run folder), EDMC's `config` st
 Old schema: the example before 8.0.0 (`git show af87972:<file>`) and release 1.4.0
 (`git show v1.4.0:<file>`), each run as shipped.
 Run as a script only: imported (`uvicorn deposits_server_e2e:app`) it exits with the right command.
-Output: `e2e/out/<timestamp>/report.txt`, `server.log`, `upload.log`.
+Output: `e2e/out/<harness>/report.txt`, `server.log`, `upload.log`.
 Close EDMC first: its 30-min upload check writes the live `upload_data.json` and fails check 14.
 Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and backups; `install.sh`, `update.sh`.
 
