@@ -104,23 +104,60 @@ Your own commanders, deposits, admin logins and blacklist are replaced. Behind n
   stays in. Logins and wrong logins are in the server log with their address.
 - A login lasts 24 hours on that device, also over a server restart. It ends earlier with *Log out*
   and when `ADMIN_PASSWORD` or `ADMIN_TOTP` changes.
-- **Authenticator code** (recommended): `python deposits_cli.py totp` prints a key. Put it into
-  `.env` as `ADMIN_TOTP` and into an authenticator app on your phone, then restart the server.
-  Lost the phone: make a new key the same way.
+- **Authenticator code** (recommended): a second step at login, see
+  [below](#authenticator-code-totp).
 - **Further admins**: *Make admin* on a commander's card, then *Login link*. Send them the link
   privately: it works once, for 24 hours. Behind it they choose a password of their own; a code from an
-  authenticator app is optional for them. From then on they log in with commander name and password,
+  [authenticator app](#authenticator-code-totp) is optional for them. From then on they log in with commander name and password,
   and the code if they set one up. Without it a stolen password is enough to get in. Make the link at
   the address they will use, not through the SSH tunnel.
   They can do everything, deleting deposits and commanders included, except make links or backups,
   change roles, and disable or delete admins: only the main login (`ADMIN_PASSWORD`) can. The server log names who changed what. *Disable*, *Make user*,
   *Delete* or a new link end their login at once; a new link is also the way back after a lost phone.
 
+### Authenticator code (TOTP)
+
+With it, the login asks for the password and then for a 6-digit code that an app on your phone shows.
+The code changes every 30 seconds, so a stolen password alone is not enough. Any app for time-based
+codes works (Google Authenticator, Aegis, ...); the phone needs no connection to the server.
+
+| Login | Code |
+| --- | --- |
+| Main login (`ADMIN_PASSWORD`) | Optional; required when the admin page is [on the internet](#admin-page-on-the-internet) |
+| Further admins | Optional, each decides for themselves; never required |
+
+**Main login, turn on:**
+
+1. `python deposits_cli.py totp` prints a new key. It stores nothing.
+2. Add the printed line `ADMIN_TOTP=...` to `.env`.
+3. In the app choose *Enter a setup key*: any name, the key, *time based*. Or open the printed
+   `otpauth://` address on the phone.
+4. Restart the server. The next login asks for the code.
+
+Turn off: delete the line `ADMIN_TOTP` from `.env` and restart the server. With `ADMIN_PROXY` set, the
+admin page then stays off.
+
+**Further admins:** on the page behind their login link, open *Optional: also ask for a code from my
+phone*, scan the QR code and type the code the app shows. Left empty, their logins ask for the
+password only. To turn it on or off later, the main login makes a *New login link*: they choose a
+password again, and scan the new QR code or leave the code empty.
+
+**Code refused:**
+
+- Each code works once. Wait for the next one.
+- The clocks of phone and server may differ by 30 seconds at most. Set both to automatic time.
+- A wrong code counts as a wrong login: 10 lock the address for 10 minutes.
+
+**Lost the phone:** for the main login make a new key (steps 1 to 4, in place of the old line); a
+further admin needs a *New login link*. The old key stops working.
+
+The key is as secret as the password: whoever has it can make the codes.
+
 ### Admin page on the internet
 
 The SSH tunnel needs none of this and shows strangers no login page. If you want it public:
 
-1. Set `ADMIN_TOTP` (above). Without it the admin page stays off when `ADMIN_PROXY` is set.
+1. Set `ADMIN_TOTP` ([above](#authenticator-code-totp)). Without it the admin page stays off when `ADMIN_PROXY` is set.
 2. Put an https proxy in front of port 9001, on a host name of its own. It must send the visitor's
    address and the protocol. nginx on the same machine, with a certificate:
 
@@ -132,6 +169,9 @@ The SSH tunnel needs none of this and shows strangers no login page. If you want
        proxy_set_header X-Forwarded-Proto $scheme;
    }
    ```
+
+   Caddy sends these headers by itself and gets the certificate too: the second block of the
+   [Caddy example](#example-caddy).
 
    Without these headers the server takes every visitor for the SSH tunnel: password and code are
    still asked, but all visitors share its 10 tries.
@@ -151,6 +191,40 @@ https proxy in front of port 9000: Caddy, nginx, or a
 [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) (no port
 forwarding, works with a dynamic IP, hides your IP, TLS and DDoS protection
 included, free with your own domain).
+
+### Example: Caddy
+
+Caddy gets and renews the https certificate by itself. Both host names must point to your public
+address, and your router must forward ports 80 and 443 to the Caddy machine. `Caddyfile`, with Caddy
+on the same machine as the team server:
+
+```
+spots.example.com {
+    reverse_proxy 127.0.0.1:9000
+}
+
+# Only for an admin page on the internet
+manage.example.com {
+    reverse_proxy 127.0.0.1:9001
+}
+```
+
+Your commanders enter `https://spots.example.com/submit`. The second block also needs `ADMIN_TOTP` and
+`ADMIN_PROXY=127.0.0.1` in `.env`, see [Admin page on the internet](#admin-page-on-the-internet).
+
+**Caddy on another machine of your network**, here the team server on `192.168.1.20` and Caddy on
+`192.168.1.10`: write `192.168.1.20` in place of `127.0.0.1` in the `Caddyfile`, and in `.env`:
+
+```
+HOST=192.168.1.20
+# Only with the second block
+ADMIN_HOST=192.168.1.20
+ADMIN_PROXY=192.168.1.10
+ADMIN_TOTP=<your key>
+```
+
+Between the two machines it is plain http: let the firewall of the team server accept ports 9000 and
+9001 from the Caddy machine only. Restart the server after a change in `.env`.
 
 ## Backups
 
