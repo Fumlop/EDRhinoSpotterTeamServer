@@ -226,7 +226,8 @@ TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)
 
 
 def delete_commander(session, commander, now):
-    """Admin delete: key replaced by one never shown, tokens removed, inactive, hidden.
+    """Admin delete: key replaced by one never shown, tokens and admin login removed, inactive,
+    hidden.
     The row stays: its deposits keep `spotted_by` / `depleted_by`."""
     commander.access_key = secrets.token_hex(32)
     commander.active = False
@@ -234,6 +235,10 @@ def delete_commander(session, commander, now):
 
     UploadToken = deposits_orm.UploadToken
     statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
+    session.execute(statement)
+
+    AdminLogin = deposits_orm.AdminLogin
+    statement = sa.delete(AdminLogin).where(AdminLogin.commander_id == commander.id)
     session.execute(statement)
 
 

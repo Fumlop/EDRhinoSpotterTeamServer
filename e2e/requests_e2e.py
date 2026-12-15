@@ -5,7 +5,6 @@
 Ports and admin password from .env (PORT, ADMIN_PORT, ADMIN_PASSWORD; defaults 9000, 9001). The data stays
 in the server's db. Writes e2e/out/requests_e2e/report.txt. Exit code 1 on a failure.
 """
-import base64
 import json
 import os
 import e2eout
@@ -78,7 +77,24 @@ def download(key, after=0, features=None):
     return {d["body"]: d for d in every if d.get("body", "").startswith(f"E2E Req {RUN}")}, page.get("rev")
 
 
-AUTH = {"Authorization": "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode()}
+def login():
+    """{"Cookie": session} from the admin login page; {} when refused (wrong password, ADMIN_TOTP set)."""
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+    form = urllib.parse.urlencode({"password": PASSWORD}).encode()
+    request = urllib.request.Request(ADMIN + "/login", data=form, headers={"Sec-Fetch-Site": "same-origin"})
+    try:
+        urllib.request.build_opener(Stay).open(request, timeout=10)
+    except urllib.error.HTTPError as answer:
+        if answer.code == 303:
+            return {"Cookie": answer.headers["Set-Cookie"].split(";")[0]}
+    except OSError:
+        pass
+    return {}
+
+
+AUTH = login()
 BROWSER = {**AUTH, "Origin": "null", "Sec-Fetch-Site": "same-origin"}     # a form post as Firefox / Chrome send it
 
 
@@ -122,7 +138,7 @@ def deposit(body, lat, lon, **over):
 
 def main():
     status, _ = call(UPLOAD + "/health")
-    admin_status, _ = call(ADMIN + "/", headers=AUTH)
+    admin_status = call(ADMIN + "/", headers=AUTH)[0] if AUTH else 401
     check("0 server answers /health and the admin UI takes the password (premise)",
           status == 200 and admin_status == 200, f"upload {status}, admin {admin_status}")
     if status != 200 or admin_status != 200:

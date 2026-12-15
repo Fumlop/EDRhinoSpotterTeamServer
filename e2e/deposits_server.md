@@ -81,6 +81,34 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
   - backup button: no file, or the list not showing it;
   - status: counts wrong, deleted ones counted as live;
   - admin writes racing an upload for one rev (second writer without WRITE_LOCK).
+- Admin login for a public page (check 30):
+  - guesses unlimited with a faked X-Forwarded-For, from many addresses, or over one IPv6 /64;
+    a stranger's guesses lock out a logged-in admin or the SSH tunnel;
+  - a code accepted twice (also two logins at once), an old one accepted, login without a code;
+    the answer tells whether password or code was wrong;
+  - a session that never ends, lives on after Log out, or whose cookie scripts can read, goes over
+    http, or is sent along from another site;
+  - reached through a proxy nobody set up (no address, no https) and served all the same;
+    ADMIN_PROXY without ADMIN_TOTP, trusting everyone, or a broken ADMIN_TOTP accepted;
+  - a large or endless form read before the login; password, key or code in the log;
+    wrong logins not in the log, or one log line for each of a million guesses.
+  - an address that is not the proxy believed when it sends the proxy's headers; a malformed header
+    gives a 500 before the login; the admin not told in the log why a proxy is refused;
+  - a code from the future accepted, or an earlier one after a later one; a session that survives a
+    server restart.
+- Own logins of further admins, by one-time link (check 31):
+  - the link works twice, also two at once, after 24 h, or after a newer one was made; opening it
+    (chat preview) uses it up; a guessed link tells more than "not valid";
+  - login possible before the link was used, without a code, with another admin's code or password,
+    or with the main password; the answer tells whether a name exists;
+  - an admin who is disabled (page or command line), deleted or made user stays logged in; an old session lives again after a new link was used;
+  - an invited admin makes links, changes roles, disables or deletes another admin, or pushes the
+    good backups out with 14 new ones;
+  - an unknown name is answered slower or faster than a known one;
+  - the password stored readable; password, key, code or link in the log; the log does not say who
+    changed something;
+  - the QR code holds another key than the one checked; a server without further admins shows
+    another login page than before; an upgraded db without the table (checks 2 and 3b).
 
 ## Isolation: what is replaced, and what that hides
 
@@ -264,3 +292,11 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     - LOG_DIR not writable: no start, or no log at all.
     Checks 6-28 read the server log from these files, so uvicorn, server and admin
     lines are covered there. Not covered: disk full, systemd, Linux.
+30. Admin login set up for the internet: ADMIN_TOTP and ADMIN_PROXY=127.0.0.1, the proxy played by
+    the test (X-Forwarded-For, X-Forwarded-Proto on requests from 127.0.0.1; no real nginx). Codes
+    from the test's own RFC 6238 code, checked against the RFC's test value. Session time cut to
+    4 s in one server for the expiry.
+31. Further admins by one-time link, proxy played as in 30: link page, wrong entries, 6 uses at once,
+    mixed-up logins, rights of an invited admin, disable by command line, new and expired links (time
+    moved in the db), made user, deleted, names in the log. The QR code is compared with one drawn
+    from the same address; no phone reads it.

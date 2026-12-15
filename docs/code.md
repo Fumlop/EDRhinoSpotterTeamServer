@@ -42,7 +42,7 @@ answer with `changes` (download).
 | `db_version(bind)` | `setting` `db_version`, or None (db from before 1.5.0) |
 | `_restrict(target)` | nullable foreign key column, ON DELETE RESTRICT |
 
-Tables: `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
+Tables: `AdminLogin` (admin page login of a commander), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
 `Deposit` (one row per deposit), `UploadToken`, `Setting`.
 
@@ -115,21 +115,31 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 
 | Function | What it does |
 |---|---|
-| `start()` | admin UI thread; off when the password is short, the host not local, or the port taken |
-| `guard` | middleware: password, 10 wrong ones in 10 min locks the client, same-origin POSTs, security headers |
+| `start()` | admin UI thread; off on a setting `deposits_login.settings_error()` names, when the host is not local, or the port taken |
+| `guard` | middleware: `_refusal`, then /login, /invite/ or a live session (else 303 to /login), security headers, HSTS over https; keeps who sends the request in `_admin` |
+| `_refusal(request)` | 403 proxy rules, 411 / 413 form over 16 KB before it is read, 403 POST from another site |
+| `login_page()`, `login(name, password, code)` | GET / POST /login: session cookie `rs_admin` (HttpOnly, SameSite=Strict, Secure over https) |
+| `logout()` | POST /logout: ends this session |
+| `invite_page(token)`, `use_invite(token, password, repeat, code)` | GET / POST /invite/{token}: page behind a one-time link; needs no session |
+| `make_invite(id)` | POST /commanders/{id}/invite: new one-time link, shown once; main login only |
+| `_main_login()`, `_may_change(commander)` | 403 unless the main login sends the request; the second only for commanders with role admin |
+| `_log(message)` | INFO line of a change with the invited admin's name |
 | `home()` | GET /: status cards, commanders, backups |
 | `find(q, commander)` | GET /deposits: search, grouped by system |
 | `add_commander(name, trial)` | POST /commanders: add, show the key once |
 | `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
-| `set_role(id, role)` | POST /commanders/{id}/role |
+| `set_role(id, role)` | POST /commanders/{id}/role; main login only. To user: the admin login is removed |
 | `end_trial(id)` | POST /commanders/{id}/trial: allow the download now |
 | `delete_commander(id, confirm)` | POST /commanders/{id}/delete: needs the name typed |
 | `delete_one(id, back)` | POST /deposits/{id}/delete |
 | `delete_all(id, confirm)` | POST /commanders/{id}/delete-deposits: every deposit that commander spotted |
-| `backup_now()` | POST /backup |
+| `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | numbers for the control room |
-| `_commander_card(c, spotted, now)` | one commander card |
+| `_commander_card(c, spotted, now, login)` | one commander card; buttons only for what this admin may do |
+| `_login_state(login, now)` | admin login line on that card |
+| `_invite_page(token, message, status)` | QR code, key, password form; 404 page when the link is not valid |
+| `_logged_in(request, token)` | 303 to / with the session cookie |
 | `_release_line()` | banner text of the release check |
 | `_find_statement(q, commander)` | the search query of /deposits |
 | `_system_block(name, deposits, back, open_all)` | one folded system on /deposits |
@@ -139,9 +149,9 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `_page(title, body, here)` | whole HTML page with side bar |
 | `_confirm(action, summary, name, button)` | folded delete form, name typed to confirm |
 | `_back(to)` | 303 redirect |
-| `_text(message, status)` | plain text answer with the security headers |
-| `_password_ok(header)` | Basic auth header carries `ADMIN_PASSWORD` |
-| `_locked(client, failed)` | True after 10 wrong passwords in 10 min |
+| `_text(message, status)` | plain text answer |
+| `_login_page(message, status)` | the login form; name field once a commander has an admin login, code field then or with `ADMIN_TOTP` |
+| `_html(title, inner, status)` | HTML document around `inner` |
 | `_same_origin(request)` | POST sent from this admin page |
 | `_local(host)` | loopback or LAN address |
 | `_e(value)` | HTML-escaped text |
@@ -150,6 +160,36 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `_now()` | naive UTC now |
 | `_name_ok(name)` | commander name allowed |
 | `_backups()` | backup files, newest first |
+
+
+## deposits_login
+
+Main login: `ADMIN_PASSWORD`, `ADMIN_TOTP`. Further admins: table `admin_login`, always with a code.
+In memory: wrong logins of the last 10 min, sessions (sha256 of the token), the last code used per key.
+A restart logs everyone out and forgets wrong logins. The db (and its backups) holds the
+authenticator keys in clear, passwords as scrypt hashes, links as sha256.
+
+| Function | What it does |
+|---|---|
+| `settings_error()` | why the admin UI stays off: password under 12 characters, `ADMIN_TOTP` not base32 or under 16 bytes, `ADMIN_PROXY` not addresses, trusting all, or without `ADMIN_TOTP` |
+| `proxy_error(request)` | no `ADMIN_PROXY`: any `X-Forwarded-*` / `Forwarded` header refused. With it: https only, `X-Forwarded-For` required; plain http only from loopback without these headers (SSH tunnel). Each reason once in the log |
+| `log_in(request, name, password, code)` | session token, or the message and status for the login page. Refused before the check: 10 wrong per address, 100 of all addresses in 10 min (loopback exempt from the 100). Refused tries are not counted or logged, so `_fails` stays at 110 entries at most |
+| `logged_in(request)` | `''` main login, commander name, or None; 12 h from the login. Reads `admin_login` on every request: a session with another key than the row's, or of a commander no longer an active admin, ends |
+| `invite(session, commander)` | token of a one-time link, 24 h; new key, password cleared, so the old login ends |
+| `invited(session, token)` | the row a link opens, or None |
+| `accept(request, token, password, repeat, code)` | sets the password and logs in; used up only by success, under `WRITE_LOCK` |
+| `hash_password(password, salt)` | `salt:hash`, scrypt n 16384, r 8: 16 MB a try |
+| `_named(name)`, `_live(login)`, `_is_admin(commander)` | admin_login row by commander name; whether it lets in |
+| `_password_ok(login, name, password)` | an unknown name costs the same time |
+| `has_named()` | any admin_login row |
+| `_open(now, commander_id, key)` | new session |
+| `log_out(request)` | ends the session |
+| `address(request)` | IPv4, or the /64 of an IPv6 address; uvicorn has put the visitor's address there when `ADMIN_PROXY` is trusted |
+| `new_totp()`, `totp_uri(key, name)` | new key; its `otpauth://` address |
+| `_code_step(text, code)` | 30 s step of a right code (one step either way), None when wrong or not after the last used step |
+| `_totp_bytes(text)` | base32 key as bytes |
+| `_loopback(request)` | visitor is this machine |
+| `_forget_old(now)` | drops wrong logins and sessions past their time |
 
 
 ## deposits_cli
@@ -169,6 +209,7 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `add(name, role)` | new commander, prints the key |
 | `list_commanders()` | one line per commander |
 | `disable(name)` | key refused from now on |
+| `totp()` | prints a new `ADMIN_TOTP` and how to enter it; stores nothing |
 | `import_file(path, check)` | JSON list through `clean_entry` + `store`, one transaction; refuses while the server runs |
 | `dedupe(apply)` | list duplicates within 100 m on screen and in `dedupe-<UTC time>.log`; `apply`: server stopped, backup, `_dedupe` |
 | `_dedupe(session, now, apply)` | `_dupe_groups` as log lines; `apply`: the others deleted with a new rev each, then the kept one a new rev |

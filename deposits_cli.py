@@ -10,6 +10,7 @@ Admin commands for the deposits server db (DEPOSITS_DB, default ed_deposits.db b
                                             first 4 characters of each key
     python deposits_cli.py disable NAME     key refused from now on (401)
     python deposits_cli.py backup           copy the db into backups/ now (the server does it daily)
+    python deposits_cli.py totp             new authenticator key for the admin page (ADMIN_TOTP)
     python deposits_cli.py import FILE [--check]  deposits from a JSON list of /submit entries;
                                             --check stores nothing
 """
@@ -25,6 +26,7 @@ import urllib.request
 import sqlalchemy as sa
 
 import deposits_config
+import deposits_login
 import deposits_orm
 import deposits_util
 
@@ -622,6 +624,17 @@ def dedupe(apply):
     print(f'Log: {log}')
 
 
+def totp():
+    """Print a new authenticator key for the admin page; nothing is stored."""
+    key = deposits_login.new_totp()
+    print(f'1. Add this line to {os.path.basename(deposits_config.PATH)} (in place of an old one) '
+          f'and restart the server:\n   ADMIN_TOTP={key}')
+    print(f'2. In the authenticator app choose "Enter a setup key": name RhinoSpotter admin, '
+          f'time based, key\n   {key}')
+    print(f'   Or open this address on the phone:\n   '
+          f'{deposits_login.totp_uri(key, "RhinoSpotter admin")}')
+
+
 def _parser():
     parser = argparse.ArgumentParser(description='Deposits server admin')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -636,6 +649,7 @@ def _parser():
     commands.add_parser('list')
     commands.add_parser('disable').add_argument('name')
     commands.add_parser('backup')
+    commands.add_parser('totp')
     commands.add_parser('dedupe').add_argument('--apply', action='store_true')
 
     importing = commands.add_parser('import')
@@ -667,6 +681,8 @@ def main(argv=None):
     elif args.command == 'backup':
         _require_db()
         print(f'Backup: {deposits_util.backup()}')
+    elif args.command == 'totp':
+        totp()
     elif args.command == 'dedupe':
         dedupe(args.apply)
     elif args.command == 'import':

@@ -3,6 +3,9 @@ __pycache__/
 ed_deposits.db*
 backups/
 .env
+*.pem
+# Lightsail server: install and admin scripts.
+aws/
 *.wpr
 *.wpu
 # Instructions for Claude Code, not part of the server.

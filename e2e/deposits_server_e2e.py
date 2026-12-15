@@ -6,13 +6,18 @@ PLUGIN_DIR, default %LOCALAPPDATA%/EDMarketConnector/plugins/RhinoSpotter; the p
 Writes e2e/out/<harness>/report.txt, server.log, upload.log (gitignored: holds a db copy). Exit code 1 on a failure.
 """
 
+import base64
 import collections
+import concurrent.futures
+import contextlib
 import datetime
 import json
 import logging
 import math
 import os
 import e2eout
+import hmac
+import html
 import pathlib
 import random
 import re
@@ -152,11 +157,376 @@ def stop_server(proc):
     proc.wait(10)
 
 
+class AdminCookie(requests.auth.AuthBase):
+    """The admin session `token` on a request."""
+    def __init__(self, token):
+        self.token = token
+
+    def __call__(self, request):
+        request.headers["Cookie"] = f"rs_admin={self.token}"
+        return request
+
+
+def admin_login(admin, password, code="", headers=None, name=""):
+    """POST /login as the form does -> (response, AdminCookie or None)."""
+    answer = requests.post(admin + "/login", data={"name": name, "password": password, "code": code}, timeout=10,
+                           headers={"Sec-Fetch-Site": "same-origin", **(headers or {})}, allow_redirects=False)
+    token = answer.cookies.get("rs_admin") or (re.search(r"rs_admin=([^;]+)", answer.headers.get("Set-Cookie", "")) or [None, None])[1]
+    return answer, AdminCookie(token) if token else None
+
+
+def totp(key, step):
+    """RFC 6238 code (SHA-1, 6 digits) of a base32 `key` for 30 s step `step`."""
+    digest = hmac.new(base64.b32decode(key), step.to_bytes(8, "big"), "sha1").digest()
+    at = digest[19] % 16
+    return str((int.from_bytes(digest[at:at + 4], "big") % 2 ** 31) % 10 ** 6).zfill(6)
+
+
 def cli(*args, env):
     """deposits_cli.py with the venv; (exit code, stdout + stderr)."""
     done = subprocess.run([VPY, "deposits_cli.py", *args], cwd=EXAMPLE, env=env,
                           capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
+
+
+def admin_public_checks(first_env, admin_port, admin_closed_with):
+    """30. The admin login with ADMIN_TOTP behind an https proxy at 127.0.0.1, which the test plays."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Public-" + "w8Rt3Vn6Yb"
+    rfc = base64.b32encode(b"12345678901234567890").decode()
+    check("30 the test's own TOTP gives the RFC 6238 value (premise)", totp(rfc, 59 // 30) == "287082", totp(rfc, 1))
+
+    code, said = cli("totp", env=first_env)
+    key = (re.search(r"ADMIN_TOTP=([A-Z2-7]+)", said) or [None, ""])[1]
+    _, said2 = cli("totp", env=first_env)
+    check("30 deposits_cli.py totp: a 160-bit key and its otpauth address, another one each time",
+          code == 0 and len(key) == 32 and f"secret={key}&" in said and key not in said2, f"rc {code}, {len(key)} characters")
+
+    public = {"ADMIN_PASSWORD": password, "ADMIN_TOTP": key, "ADMIN_PROXY": "127.0.0.1"}
+    for name, change, word in (
+            ("ADMIN_PROXY without ADMIN_TOTP", {"ADMIN_TOTP": ""}, "ADMIN_PROXY needs ADMIN_TOTP"),
+            ("ADMIN_PROXY=*", {"ADMIN_PROXY": "*"}, "ADMIN_PROXY=*"),
+            ("ADMIN_PROXY=10.0.0.1,0.0.0.0/0", {"ADMIN_PROXY": "10.0.0.1,0.0.0.0/0"}, "trusts every address"),
+            ("ADMIN_TOTP not base32", {"ADMIN_TOTP": "not-a-key-1890"}, "ADMIN_TOTP"),
+            ("ADMIN_TOTP of 5 bytes", {"ADMIN_TOTP": "MFRGGZDF"}, "under 16 bytes")):
+        log_name = f"public-{word.split()[0].strip('*=')}-{len(name)}.log"
+        closed, said = admin_closed_with({**public, **change}, log_name)
+        check(f"30 {name}: admin UI off with an ERROR, upload server runs, key not in the log",
+              closed and "ERROR admin UI off" in said and word in said and key not in said and "not-a-key" not in said,
+              said.strip()[-160:])
+
+    proc, _ = start_server(EXAMPLE, {**first_env, **public}, "public.log")
+
+    def up():
+        try:
+            return requests.get(admin + "/login", timeout=1).status_code == 200
+        except requests.RequestException:
+            return False
+    wait_for(up, 10)
+    used = [0]
+
+    def next_code():
+        """A code not used yet; waits when the next one is over a step ahead."""
+        step = max(used[0] + 1, int(time.time()) // 30)
+        while step > int(time.time()) // 30 + 1:
+            time.sleep(0.5)
+        used[0] = step
+        return totp(key, step)
+
+    def via(visitor, proto="https"):
+        return {"X-Forwarded-For": visitor, "X-Forwarded-Proto": proto}
+
+    def status(auth, headers=None):
+        return requests.get(admin + "/", auth=auth, headers=headers, timeout=5, allow_redirects=False).status_code
+
+    http = requests.get(admin + "/login", headers=via("198.51.100.1", "http"), timeout=5).status_code
+    nameless = requests.get(admin + "/login", headers={"X-Forwarded-Proto": "https"}, timeout=5).status_code
+    https = requests.get(admin + "/login", headers=via("198.51.100.1"), timeout=5)
+    check("30 through the proxy: http 403, without X-Forwarded-For 403, https 200 with HSTS and a code field",
+          (http, nameless, https.status_code) == (403, 403, 200) and "max-age=" in https.headers.get("Strict-Transport-Security", "")
+          and 'name="code"' in https.text, f"{http}, {nameless}, {https.status_code}")
+
+    me = via("203.0.113.5")
+    good = next_code()
+    old = totp(key, int(time.time()) // 30 - 2)
+    tries = {"no code": (password, ""), "wrong code": (password, "12345x"), "code 60 s old": (password, old),
+             "wrong password, right code": ("wrong-password-1", good)}
+    said = {name: admin_login(admin, p, c, via("203.0.113.6"))[0] for name, (p, c) in tries.items()}
+    texts = {re.search(r'class="bad">([^<]*)', r.text)[1] for r in said.values()}
+    answer, auth = admin_login(admin, password, good, me)
+    again, _ = admin_login(admin, password, good, me)
+    check("30 password and code needed: 401 without code, wrong, 60 s old, or wrong password, all with one message; "
+          "both right logs in; the same code again 401",
+          all(r.status_code == 401 for r in said.values()) and texts == {"Wrong password or code."}
+          and answer.status_code == 303 and status(auth, me) == 200 and again.status_code == 401,
+          f"{[r.status_code for r in said.values()]}, {texts}, {answer.status_code}, again {again.status_code}")
+    flags = answer.headers.get("Set-Cookie", "").lower()
+    check("30 cookie over https: HttpOnly, Secure, SameSite=strict, 12 h",
+          all(f in flags for f in ("httponly", "secure", "samesite=strict", "max-age=43200")), re.sub(r"=[^;]{20,}", "=...", flags))
+
+    shared = next_code()
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        both = [f.result()[0].status_code for f in
+                [pool.submit(admin_login, admin, password, shared, via(f"203.0.113.{20 + i}")) for i in range(8)]]
+    check("30 one code in 8 logins at once: one gets in", sorted(both) == [303] + [401] * 7, both)
+
+    faked = [admin_login(admin, f"guess-{i}", "000000", via(f"10.1.2.{i}, 198.51.100.7"))[0].status_code for i in range(12)]
+    other = admin_login(admin, "guess", "000000", via("198.51.100.8"))[0].status_code
+    check("30 12 guesses with a faked address in front of the real one: 10 x 401, then 429; another visitor not locked",
+          faked == [401] * 10 + [429] * 2 and other == 401, f"{faked}, other {other}")
+    six = [admin_login(admin, "guess", "000000", via(f"2001:db8:1:2::{i:x}"))[0].status_code for i in range(1, 12)]
+    check("30 11 guesses from 11 addresses of one IPv6 /64: the 11th 429", six == [401] * 10 + [429], six)
+
+    flood = [admin_login(admin, "guess", "000000", via(f"192.0.2.{i}"))[0].status_code for i in range(1, 121)]
+    stranger = admin_login(admin, password, "000000", via("203.0.113.99"))[0].status_code
+    tunnel, tunnel_auth = admin_login(admin, password, next_code())
+    tunnel_flags = tunnel.headers.get("Set-Cookie", "").lower()
+    check("30 guesses from over 100 addresses: new logins 429; the open session and a login through the SSH tunnel work",
+          flood[0] == 401 and flood[-1] == 429 and stranger == 429 and status(auth, me) == 200
+          and tunnel.status_code == 303 and status(tunnel_auth) == 200 and "secure" not in tunnel_flags,
+          f"{flood.count(401)} x 401, {flood.count(429)} x 429, session {status(auth, me)}, tunnel {tunnel.status_code}")
+
+    big = requests.post(admin + "/login", data={"password": "x" * 20000}, headers={**me, "Sec-Fetch-Site": "same-origin"}, timeout=5).status_code
+    chunked = requests.post(admin + "/login", data=iter([b"password=x"]), headers={**me, "Sec-Fetch-Site": "same-origin"}, timeout=5).status_code
+    cross = requests.post(admin + "/login", data={"password": password}, headers={**me, "Sec-Fetch-Site": "cross-site"}, timeout=5).status_code
+    check("30 /login: form of 20 KB 413, without Content-Length 411, sent from another site 403", (big, chunked, cross) == (413, 411, 403),
+          f"{big}, {chunked}, {cross}")
+
+    out = requests.post(admin + "/logout", auth=auth, headers={**me, "Sec-Fetch-Site": "same-origin"}, timeout=5, allow_redirects=False)
+    check("30 Log out: that session ends on the server, the other one stays",
+          out.status_code == 303 and status(auth, me) == 303 and status(tunnel_auth) == 200, f"{out.status_code}, {status(auth, me)}")
+    stop_server(proc)
+    said = log_text("public.log")
+    wrong_lines = said.count("admin: wrong login from")
+    check("30 log: logins, wrong ones with the real address, refusals once, no line per refused guess; no password, key or code",
+          "admin: login from 203.0.113.5" in said and "admin: wrong login from 198.51.100.7, 10 in 10 min" in said
+          and said.count("logins from 198.51.100.7 refused") == 1 and said.count("new logins refused") == 1
+          and wrong_lines == 100 and not any(secret in said for secret in (
+              "10.1.2.", password, key, good, shared, "guess", "000000", "12345x", "wrong-password")),
+          f"{wrong_lines} wrong-login lines")
+
+    # The proxy is another machine: the same headers from 127.0.0.1 are not believed.
+    elsewhere = {**first_env, **public, "ADMIN_PROXY": "192.0.2.1"}
+    proc, _ = start_server(EXAMPLE, elsewhere, "elsewhere.log")
+    wait_for(up, 10)
+    posing = requests.get(admin + "/login", headers=via("198.51.100.1"), timeout=5).status_code
+    wait_for(lambda: time.time() % 30 < 15, 20)                # no step change during the next three logins
+    step = int(time.time()) // 30
+    ahead2 = admin_login(admin, password, totp(key, step + 2))[0].status_code
+    ahead1, auth = admin_login(admin, password, totp(key, step + 1))
+    earlier = admin_login(admin, password, totp(key, step))[0].status_code
+    check("30 ADMIN_PROXY is another address: its headers from here not believed, 403", posing == 403, posing)
+    check("30 code 60 s ahead 401, 30 s ahead accepted (clock off), the earlier one after it 401",
+          (ahead2, ahead1.status_code, earlier) == (401, 303, 401), f"{ahead2}, {ahead1.status_code}, {earlier}")
+    before = status(auth)
+    stop_server(proc)
+    proc, _ = start_server(EXAMPLE, elsewhere, "elsewhere.log")
+    wait_for(up, 10)
+    check("30 a server restart logs everyone out", before == 200 and status(auth) == 303, f"{before}, then {status(auth)}")
+    stop_server(proc)
+
+    short = ("import sys, uvicorn, deposits_login as l\nl.SESSION_S = 4\n"
+             "uvicorn.run('deposits_server:app', host='127.0.0.1', port=int(sys.argv[1]))")
+    proc = subprocess.Popen([VPY, "-c", short, str(free_port())], cwd=EXAMPLE,
+                            env={**first_env, "ADMIN_PASSWORD": password, "LOG_DIR": log_dir("short-session.log")},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    servers.append(proc)
+    wait_for(up, 20)
+    _, auth = admin_login(admin, password)
+    seen = []
+    for _ in range(10):                                        # 5 s, a request every 0.5 s
+        seen.append(status(auth))
+        time.sleep(0.5)
+    check("30 a session ends by itself (time cut to 4 s), also when it is used all the time",
+          seen[:6] == [200] * 6 and seen[-1] == 303, f"{seen}")
+    stop_server(proc)
+
+
+def admin_invite_checks(first_env, admin_port):
+    """31. Logins of further admins by one-time link, behind the https proxy the test plays."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Invite-" + "k4Tz8Qm2Ds"
+    main_key = base64.b32encode(os.urandom(20)).decode()
+    env = {**first_env, "ADMIN_PASSWORD": password, "ADMIN_TOTP": main_key, "ADMIN_PROXY": "127.0.0.1"}
+    proc, _ = start_server(EXAMPLE, env, "invite.log")
+    used, links = {}, []
+
+    def up():
+        try:
+            return requests.get(admin + "/login", timeout=1).status_code == 200
+        except requests.RequestException:
+            return False
+    wait_for(up, 10)
+
+    def code_of(key):
+        """A code of `key` not used yet."""
+        step = max(used.get(key, 0) + 1, int(time.time()) // 30)
+        while step > int(time.time()) // 30 + 1:
+            time.sleep(0.5)
+        used[key] = step
+        return totp(key, step)
+
+    via_proxy = {"X-Forwarded-For": "198.51.100.200", "X-Forwarded-Proto": "https"}
+
+    def visit(path, auth=None, data=None, visitor="203.0.113.5"):
+        headers = {"X-Forwarded-For": visitor, "X-Forwarded-Proto": "https", "Host": "manage.example",
+                   "Sec-Fetch-Site": "same-origin"}
+        return requests.request("GET" if data is None else "POST", admin + path, data=data, auth=auth, headers=headers,
+                                timeout=20, allow_redirects=False)
+
+    def enter(name, word, key, visitor="203.0.113.5"):
+        return admin_login(admin, word, code_of(key) if key else "", {"X-Forwarded-For": visitor, "X-Forwarded-Proto": "https"}, name)
+
+    def db(sql, *values):
+        with contextlib.closing(sqlite3.connect(first_env["DEPOSITS_DB"])) as conn, conn:
+            return conn.execute(sql, values).fetchall()
+
+    def cid(name):
+        return db("SELECT id FROM commander WHERE name = ?", name)[0][0]
+
+    def link(name, auth):
+        """(path of a new one-time link, its page, its key)."""
+        made = visit(f"/commanders/{cid(name)}/invite", auth, {})
+        url = re.search(r"<code>(https://manage\.example(/invite/[\w-]+))</code>", made.text)
+        links.append(url[2].split("/")[-1])
+        page = visit(url[2]).text
+        return url[2], page, re.search(r"secret=([A-Z2-7]{32})&amp;", page)[1]
+
+    plain = visit("/login").text
+    _, main = enter("", password, main_key)
+    for name in ("E2E Ada", "E2E Bea", "E2E Cy"):
+        visit("/commanders", main, {"name": name})
+    before = visit(f"/commanders/{cid('E2E Ada')}/invite", main, {}).status_code
+    for name in ("E2E Ada", "E2E Bea"):
+        visit(f"/commanders/{cid(name)}/role", main, {"role": "admin"})
+    check("31 without further admins the login page asks for no name; no link for a commander with role user (400)",
+          'name="name"' not in plain and before == 400, before)
+
+    path, page, key = link("E2E Ada", main)
+    hours = db("SELECT (julianday(invite_until) - julianday('now')) * 24 FROM admin_login")[0][0]
+    visit(f"/commanders/{cid('E2E Ada')}/active", main, {"active": 0})
+    while_off = visit(path).status_code
+    visit(f"/commanders/{cid('E2E Ada')}/active", main, {"active": 1})
+    opened = [requests.request(how, admin + path, headers={**via_proxy, "User-Agent": "Discordbot/2.0"}, timeout=5).status_code
+              for how in ("GET", "HEAD", "GET")]
+    check("31 link: 24 h; 404 while its commander is disabled; opened by a chat preview it stays open",
+          23.9 < hours < 24.1 and while_off == 404 and opened[0] == opened[2] == 200 and visit(path).status_code == 200,
+          f"{hours:.2f} h, disabled {while_off}, {opened}")
+    uri = html.unescape(re.search(r'href="(otpauth:[^"]+)"', page)[1])
+    drawn = subprocess.run([VPY, "-c", "import segno, sys; print(segno.make(sys.argv[1], micro=False).svg_inline("
+                                       "scale=5, dark='#000', light='#fff'))", uri], capture_output=True, text=True).stdout.strip()
+    check("31 link page without a login: the QR code is that of the key shown, and names the commander",
+          key in re.search(r'class="clip">([^<]+)', page)[1] and drawn and drawn in page and "E2E%20Ada" in uri and key != main_key,
+          uri.replace(key, "..."))
+
+    word = "Ada-long-password-1"
+    early = enter("E2E Ada", word, key)[0].status_code
+    bad = {"short": ("short", "short", totp(key, int(time.time()) // 30)), "differ": (word, word + "x", totp(key, int(time.time()) // 30)),
+           "code": (word, word, "000000"), "no code": (word, word, "")}
+    wrong = {n: visit(path, None, dict(zip(("password", "repeat", "code"), v))) for n, v in bad.items()}
+    texts = [re.search(r'class="bad">([^<]*)', r.text)[1] for r in wrong.values()]
+    check("31 before the link is used: login 401; short or differing password, wrong or no code 400 with the reason, link still open",
+          early == 401 and all(r.status_code == 400 and "Set-Cookie" not in r.headers for r in wrong.values())
+          and [t.split()[0] for t in texts] == ["Password:", "The", "Wrong", "Wrong"] and visit(path).status_code == 200,
+          f"{early}, {texts}")
+
+    good = code_of(key)
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        both = list(pool.map(lambda _: visit(path, None, {"password": word, "repeat": word, "code": good}), range(6)))
+    codes = sorted(r.status_code for r in both)
+    first = next(r for r in both if r.status_code == 303)
+    ada = AdminCookie(re.search(r"rs_admin=([^;]+)", first.headers["Set-Cookie"])[1])
+    made_up = visit("/invite/" + "A" * 43)
+    check("31 link used 6 times at once: one gets in (cookie Secure, HttpOnly), then 404, the same page as a made-up link",
+          codes == [303] + [404] * 5 and visit("/", ada).status_code == 200 and visit(path).status_code == 404
+          and visit(path).text == made_up.text and all(f in first.headers["Set-Cookie"].lower() for f in ("secure", "httponly", "samesite=strict")),
+          codes)
+
+    stored = db("SELECT password, invite FROM admin_login WHERE commander_id = ?", cid("E2E Ada"))[0]
+    path_b, _, key_b = link("E2E Bea", main)
+    word_b = "Bea-long-password-2"
+    bea = visit(path_b, None, {"password": word_b, "repeat": word_b, "code": code_of(key_b)})
+    bea = AdminCookie(re.search(r"rs_admin=([^;]+)", bea.headers["Set-Cookie"])[1])
+    tries = {"Ada, Bea's code": ("E2E Ada", word, key_b), "Ada, Bea's password": ("E2E Ada", word_b, key),
+             "Ada, main password": ("E2E Ada", password, key), "Ada, no code": ("E2E Ada", word, ""),
+             "main, Ada's password": ("", word, main_key), "Cy, no admin": ("E2E Cy", word, key), "nobody": ("E2E Nobody", word, key)}
+    said = {n: enter(*t, visitor="203.0.113.77")[0] for n, t in tries.items()}
+    texts = {re.search(r'class="bad">([^<]*)', r.text)[1] for r in said.values()}
+    again = enter("E2E Ada", word, key)[0].status_code
+    twice = admin_login(admin, word, totp(key, used[key]), via_proxy, "E2E Ada")[0].status_code
+    check("31 login by name: only own password with own code; 7 wrong mixes 401 with one message; the same code again 401; password stored as scrypt hash",
+          [r.status_code for r in said.values()] == [401] * 7 and texts == {"Wrong password or code."} and (again, twice) == (303, 401)
+          and word not in stored[0] and re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{128}", stored[0]) and stored[1] is None,
+          f"{[r.status_code for r in said.values()]}, {texts}, right {again}, again {twice}")
+
+    def seconds(name):
+        start = time.perf_counter()
+        enter(name, "wrong-password-9", "", visitor=f"198.51.100.{len(took)}")
+        return time.perf_counter() - start
+    took = []
+    for _ in range(7):
+        took.append((seconds("E2E Ada"), seconds("E2E Nobody")))
+    known, unknown = (sorted(t)[3] for t in zip(*took))
+    check("31 unknown name answered as fast as a known one (median of 7, within 40 %)", 0.6 < unknown / known < 1.67,
+          f"known {known * 1000:.0f} ms, unknown {unknown * 1000:.0f} ms")
+
+    home = visit("/", ada).text
+    folder = os.path.join(os.path.dirname(first_env["DEPOSITS_DB"]), "backups")
+    copies = sorted(os.listdir(folder))
+    denied = [visit(f"/commanders/{cid('E2E Bea')}/{what}", ada, data).status_code for what, data in
+              (("active", {"active": 0}), ("delete", {"confirm": "E2E Bea"}), ("role", {"role": "user"}), ("invite", {}))]
+    denied += [visit(f"/commanders/{cid('E2E Cy')}/role", ada, {"role": "admin"}).status_code,
+               visit(f"/commanders/{cid('E2E Ada')}/invite", ada, {}).status_code, visit("/backup", ada, {}).status_code]
+    allowed = [visit(f"/commanders/{cid('E2E Cy')}/active", ada, {"active": 0}).status_code, visit("/deposits", ada).status_code]
+    state = db("SELECT c.name, c.active, r.name FROM commander c JOIN role r ON r.id = c.role_id "
+               "WHERE c.name IN ('E2E Bea', 'E2E Cy') ORDER BY c.name")
+    check("31 an invited admin: no links, roles, backups, disabling or deleting of admins (403, not offered, nothing changed); commanders and deposits yes",
+          denied == [403] * 7 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
+          and "/invite" not in home and "/role" not in home and "/backup" not in home and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
+
+    code, _ = cli("disable", "E2E Bea", env=first_env)
+    off = [visit("/", bea).status_code, enter("E2E Bea", word_b, key_b)[0].status_code]
+    visit(f"/commanders/{cid('E2E Bea')}/active", main, {"active": 1})
+    on = [visit("/", bea).status_code, enter("E2E Bea", word_b, key_b)[0].status_code]
+    check("31 deposits_cli.py disable: session gone at the next click, login 401; enabled again: old session stays gone, login works",
+          code == 0 and off == [303, 401] and on == [303, 303], f"{off}, {on}")
+
+    new_path, _, new_key = link("E2E Ada", main)
+    replaced = [visit("/", ada).status_code, enter("E2E Ada", word, key)[0].status_code]
+    newer_path, _, newer_key = link("E2E Ada", main)
+    old_link = visit(new_path).status_code
+    db("UPDATE admin_login SET invite_until = datetime('now', '-1 second') WHERE commander_id = ?", cid("E2E Ada"))
+    late = [visit(newer_path).status_code,
+            visit(newer_path, None, {"password": word, "repeat": word, "code": totp(newer_key, int(time.time()) // 30)}).status_code]
+    db("UPDATE admin_login SET invite_until = datetime('now', '+1 hour') WHERE commander_id = ?", cid("E2E Ada"))
+    fresh = visit(newer_path, None, {"password": word, "repeat": word, "code": code_of(newer_key)}).status_code
+    check("31 new link: old session and login end, an older link 404; after its time 404; used: old session stays ended",
+          replaced == [303, 401] and old_link == 404 and late == [404, 404] and fresh == 303
+          and visit("/", ada).status_code == 303 and len({key, new_key, newer_key}) == 3, f"{replaced}, {old_link}, {late}, {fresh}")
+
+    _, ada = enter("E2E Ada", word, newer_key)
+    _, bea = enter("E2E Bea", word_b, key_b)
+    inside = [visit("/", ada).status_code, visit("/", bea).status_code]
+    visit(f"/commanders/{cid('E2E Ada')}/role", main, {"role": "user"})
+    visit(f"/commanders/{cid('E2E Bea')}/delete", main, {"confirm": "E2E Bea"})
+    outside = [visit("/", ada).status_code, visit("/", bea).status_code]
+    left = db("SELECT count(*) FROM admin_login")[0][0]
+    check("31 made user, or deleted: session ends, the login row is gone; the main login stays in",
+          inside == [200, 200] and outside == [303, 303] and left == 0 and visit("/", main).status_code == 200, f"{inside}, {outside}, {left} rows")
+
+    sly = [requests.get(admin + "/", headers={"Host": h}, timeout=5, allow_redirects=False).status_code for h in ("a/login?x=", "a/invite/?x=")]
+    check("31 Host header made to look like /login or /invite/: no page without a login", 200 not in sly, sly)
+    tunnel = admin_login(admin, password, code_of(main_key))[1]
+    visit(f"/commanders/{cid('E2E Ada')}/role", main, {"role": "admin"})
+    near = requests.post(f"{admin}/commanders/{cid('E2E Ada')}/invite", auth=tunnel, headers={"Sec-Fetch-Site": "same-origin"}, timeout=5).text
+    links.append(re.search(r"/invite/([\w-]+)</code>", near)[1])
+    check("31 link made through the SSH tunnel: the page says it works only on this PC", "works only on this PC" in near)
+    stop_server(proc)
+
+    said = log_text("invite.log")
+    secret = [word, word_b, password, main_key, key, key_b, new_key, newer_key, good, *links]
+    check("31 log: who changed what (invited admin by name), links made and used; no password, key, code or link",
+          "admin 'E2E Ada': commander 'E2E Cy' disabled" in said and "admin: one-time link for the admin login of 'E2E Ada' made" in said
+          and "admin 'E2E Ada': one-time link used from 203.0.113.5" in said and "admin 'E2E Ada': login from 203.0.113.5" in said
+          and "Traceback" not in said and not any(s in said for s in secret), [s[:4] for s in secret if s in said])
 
 
 def rows(db):
@@ -312,8 +682,9 @@ def main():
     with sqlite3.connect(db) as conn:
         roles = {r[0] for r in conn.execute("SELECT r.name FROM commander c JOIN role r ON r.id = c.role_id")}
         version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
-    check("2 upgrade: commanders get role user, db_version 1.6.0", roles == {"user"} and version == [("1.6.0",)],
-          f"{roles} {version}")
+        logins = conn.execute("SELECT count(*) FROM admin_login").fetchone()[0]
+    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.0.0",
+          roles == {"user"} and logins == 0 and version == [("2.0.0",)], f"{roles} {version}")
     cli("upgrade", env=env)
     check("2 second upgrade: revs unchanged", [r["rev"] for r in rows(db)] == revs, str([r["rev"] for r in rows(db)]))
 
@@ -365,9 +736,9 @@ def main():
           early.returncode != 0 and "deposits_cli.py upgrade" in early.stderr and "move deposit.terrain" in early.stderr,
           early.stderr.strip()[-200:])
     code, said = cli("upgrade", env=mig_env)
-    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 1.6.0",
+    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.0.0",
           code == 0 and "1 same-named systems split off" in said and "1 split off per system" in said
-          and "db_version: before 1.5.0 -> 1.6.0" in said, said.strip().replace("\n", " | ")[-400:])
+          and "db_version: before 1.5.0 -> 2.0.0" in said, said.strip().replace("\n", " | ")[-400:])
     with sqlite3.connect(v14_db) as conn:
         systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
         bodies = conn.execute("SELECT b.name, s.address FROM body b JOIN system s ON s.id = b.system_id "
@@ -382,8 +753,8 @@ def main():
     with sqlite3.connect(v14_db) as conn:
         again_rows = conn.execute("SELECT count(*) FROM deposit").fetchone()[0]
         again_systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
-    check("3b db_version 1.6.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
-          version == [("1.6.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
+    check("3b db_version 2.0.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
+          version == [("2.0.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
           and again_rows == 4 and again_systems == systems, f"{version} {again.strip()[-120:]!r} {again_rows}")
     check("3b systems: E2E Mig twice (7001, 7002), E2E Mig NoAddr without",
           systems == [("E2E Mig", 7001), ("E2E Mig", 7002), ("E2E Mig NoAddr", None)], str(systems))
@@ -1261,16 +1632,22 @@ def main():
         except requests.RequestException:
             return False
     wait_for(admin_up, 10)
-    auth = ("admin", password)
+    _, auth = admin_login(admin, password)
     origin = {"Origin": admin}
     main_root = requests.get(base26 + "/", timeout=5).status_code
-    no_auth = requests.get(admin + "/", timeout=5)
-    wrong = requests.get(admin + "/", auth=("admin", "wrong-password-1"), timeout=5)
+    no_auth = requests.get(admin + "/", timeout=5, allow_redirects=False)
+    basic = requests.get(admin + "/", auth=("admin", password), timeout=5, allow_redirects=False)
+    no_auth_post = requests.post(admin + "/commanders", data={"name": "Mallory"}, headers=origin, timeout=5,
+                                 allow_redirects=False)
+    wrong, _ = admin_login(admin, "wrong-password-1")
     home = requests.get(admin + "/", auth=auth, timeout=5)
-    check("26 admin only on its own port: main port / is 404; admin 401 without and with a wrong password, 200 with it",
-          main_root == 404 and no_auth.status_code == 401 and "Basic" in no_auth.headers.get("WWW-Authenticate", "")
-          and wrong.status_code == 401 and home.status_code == 200 and "RhinoSpotter team server" in home.text,
-          f"main {main_root}, none {no_auth.status_code}, wrong {wrong.status_code}, right {home.status_code}")
+    check("26 admin only on its own port: main port / is 404; without a session (or with Basic auth) sent to /login, "
+          "wrong password 401, page after the right one",
+          main_root == 404 and [(r.status_code, r.headers.get("Location")) for r in (no_auth, basic, no_auth_post)]
+          == [(303, "/login")] * 3 and wrong.status_code == 401 and home.status_code == 200 and "Control room" in home.text
+          and 'action="/logout"' in home.text,
+          f"main {main_root}, none {no_auth.status_code}, POST {no_auth_post.status_code}, wrong {wrong.status_code}, "
+          f"right {home.status_code}")
     check("26 admin answers carry X-Frame-Options DENY and a CSP",
           home.headers.get("X-Frame-Options") == "DENY" and "frame-ancestors 'none'" in home.headers.get("Content-Security-Policy", ""))
     csrf_none = requests.post(admin + "/commanders", data={"name": "Mallory"}, auth=auth, timeout=5, allow_redirects=False)
@@ -1575,15 +1952,30 @@ def main():
           f"{allowed.status_code}, {status!r}")
     database.PATH, upload.UPLOAD_DATA_FILEPATH = saved_paths
 
-    guesses = [requests.get(admin + "/", auth=("admin", f"guess-{i:04d}-xxxx"), timeout=5).status_code for i in range(9)]
-    locked = requests.get(admin + "/", auth=auth, timeout=5).status_code
-    check("26 10 wrong passwords: then 429 even with the right one", guesses == [401] * 9 and locked == 429,
-          f"{guesses}, then {locked}")
+    guesses = [admin_login(admin, f"guess-{i:04d}-xxxx")[0].status_code for i in range(9)]
+    locked = admin_login(admin, password)[0].status_code
+    still_in = requests.get(admin + "/", auth=auth, timeout=5, allow_redirects=False).status_code
+    check("26 10 wrong passwords: then 429 even with the right one; who is logged in stays in",
+          guesses == [401] * 9 and locked == 429 and still_in == 200, f"{guesses}, then {locked}, session {still_in}")
+    proxied = [requests.get(admin + "/login", headers={name: value}, timeout=5) for name, value in
+               (("X-Forwarded-For", "198.51.100.1"), ("X-Forwarded-Proto", "https"), ("X-Forwarded-Host", "a.example"),
+                ("Forwarded", "for=198.51.100.1"))]
+    told = log_text("admin.log").count("refused: Came through a proxy: set ADMIN_PROXY")
+    check("26 without ADMIN_PROXY a request with any proxy header is refused; answer and log (once) name ADMIN_PROXY",
+          all(r.status_code == 403 and "ADMIN_PROXY" in r.text for r in proxied) and told == 1,
+          f"{[r.status_code for r in proxied]}, {told} log lines")
+    odd = [requests.post(admin + "/login", data={"password": "x"}, headers={"Origin": value}, timeout=5).status_code
+           for value in ("http://[", "http://[::1", "null", "://")]
+    check("26 malformed Origin header without a login: 403, no 500, no traceback in the log",
+          odd == [403] * 4 and "Traceback" not in log_text("admin.log"), odd)
     stop_server(proc26)
     admin_log = log_text("admin.log")
     check("26 server log: admin actions named, no password and no key in it",
           "admin: commander 'Bob' added" in admin_log and "admin: deposit" in admin_log and password not in admin_log
           and key_ann not in admin_log and key_bob not in admin_log, admin_log.count("admin:"))
+
+    admin_public_checks(first_env, admin_port, admin_closed_with)
+    admin_invite_checks(first_env, admin_port)
 
     # 20. Fuzz: 110 requests with mutated entries (Frank's key), 100 junk bodies before the key check.
     rng = random.Random(20261213)

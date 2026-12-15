@@ -16,7 +16,7 @@ FastAPI, Uvicorn, SQLAlchemy.
 2. **Start.** Run `./run_server.sh` (Linux) or `run_server.bat` (Windows).
    The server listens on `127.0.0.1:9000`.
 3. **Open the admin page** on the same machine: `http://127.0.0.1:9001/`.
-   Password: `ADMIN_PASSWORD` in `.env` (any user name).
+   Password: `ADMIN_PASSWORD` in `.env`.
 4. **Add your commanders.** Under Commanders type a name and press
    *Add and show key*. The key is shown once: send it to that commander privately.
 5. **Make it reachable over https** (see [Reach it from the internet](#reach-it-from-the-internet)).
@@ -39,7 +39,7 @@ deposits, newest upload, database size, last backup, *Back up now*.
 |---|---|
 | Add and show key | New commander; the key is shown once. *Team download* picks when they start receiving (below). |
 | Disable / Enable | Disable stops their key at once (uploads refused). Their deposits stay for the team. Enable brings the same key back. |
-| Make admin / Make user | No difference yet; kept for a later admin login. |
+| Make admin / Make user | An admin can get a login for this page (*Login link*, see below); uploads and downloads are the same. |
 | Delete... | Type the name to confirm. The key stops for good and the commander leaves the list. Their deposits stay, with their name. Adding the name again gives a new key. |
 | Allow download now | Ends a trial (below). |
 
@@ -66,9 +66,49 @@ Undo: restore a backup.
 - Only on the server machine by default (`ADMIN_HOST=127.0.0.1`, `ADMIN_PORT=9001`).
   From another PC at home: set `ADMIN_HOST` to the server's LAN address, or use an
   SSH tunnel: `ssh -L 9001:127.0.0.1:9001 pi@server`.
-- Plain http. **Never** forward the admin port through your router or the https proxy.
+- Plain http. **Never** forward the admin port through your router, or through an https proxy
+  without the steps below.
 - No `ADMIN_PASSWORD` (or under 12 characters): the admin page is off, the server runs on.
-- 10 wrong passwords lock that address for 10 minutes.
+- 10 wrong logins lock that address for 10 minutes; 100 from all addresses together stop new
+  logins for 10 minutes, except on the server machine itself (SSH tunnel). Whoever is logged in
+  stays in. Logins and wrong logins are in the server log with their address.
+- A login ends after 12 hours, with *Log out*, and when the server restarts.
+- **Authenticator code** (recommended): `python deposits_cli.py totp` prints a key. Put it into
+  `.env` as `ADMIN_TOTP` and into an authenticator app on your phone, then restart the server.
+  Lost the phone: make a new key the same way.
+- **Further admins**: *Make admin* on a commander's card, then *Login link*. Send them the link
+  privately: it works once, for 24 hours. Behind it they choose a password and scan a QR code of
+  their own; from then on they log in with commander name, password and code. Make the link at the
+  address they will use, not through the SSH tunnel.
+  They can do everything, deleting deposits and commanders included, except make links or backups,
+  change roles, and disable or delete admins: only the main login (`ADMIN_PASSWORD`) can. The server log names who changed what. *Disable*, *Make user*,
+  *Delete* or a new link end their login at once; a new link is also the way back after a lost phone.
+
+### Admin page on the internet
+
+The SSH tunnel needs none of this and shows strangers no login page. If you want it public:
+
+1. Set `ADMIN_TOTP` (above). Without it the admin page stays off when `ADMIN_PROXY` is set.
+2. Put an https proxy in front of port 9001, on a host name of its own. It must send the visitor's
+   address and the protocol. nginx on the same machine, with a certificate:
+
+   ```
+   location / {
+       proxy_pass http://127.0.0.1:9001;
+       proxy_set_header Host $http_host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+   }
+   ```
+
+   Without these headers the server takes every visitor for the SSH tunnel: password and code are
+   still asked, but all visitors share its 10 tries.
+
+3. Set `ADMIN_PROXY` in `.env` to the proxy's address as this server sees it: `127.0.0.1` for the
+   one above. With another proxy in front of it (a CDN), add its address ranges, separated by commas without spaces;
+   else every visitor counts as that one address for the limit of 10 wrong logins.
+4. The way from the visitor to your machine must be https all along: a CDN that talks plain http to
+   your machine sends the password unprotected on that part.
 
 ## Reach it from the internet
 
@@ -83,7 +123,8 @@ included, free with your own domain).
 ## Backups
 
 The server copies the database into `backups/` at start and every 24 h and
-keeps the newest 14. Each copy holds every access key: keep `backups/` private.
+keeps the newest 14. Each copy holds every access key, and the authenticator keys and password
+hashes of further admins: keep `backups/` private.
 
 **To restore:** stop the server, copy one file from `backups/` over
 `ed_deposits.db`, start the server.
@@ -158,6 +199,7 @@ needed stops the start with a message naming the key.
 | `LOG_DAYS`, `LOG_MB` | 14, 10 | Log: days kept (and files kept), MB per file; see [Log](#log) |
 | `LOG_DIR` | `logs` beside the server | Log folder, one per server |
 | `ADMIN_PASSWORD`, `ADMIN_HOST`, `ADMIN_PORT` | empty, 127.0.0.1, 9001 | Admin page |
+| `ADMIN_TOTP`, `ADMIN_PROXY` | empty, empty | Authenticator key; address of the https proxy in front of the admin page |
 | `UPDATE_CHECK_DAYS` | 1 | Release check interval, days |
 
 ## Admin commands
@@ -173,6 +215,7 @@ Windows: `.venv\Scripts\python.exe` in place of `python`.
 | `python deposits_cli.py upgrade` | Brings an older database to this release, backup first (`install` and `update` run it); [docs/MIGRATION.md](docs/MIGRATION.md) |
 | `python deposits_cli.py backup` | Copies the database into `backups/` now |
 | `python deposits_cli.py dedupe [--apply]` | Lists deposits that are one deposit (same body + material within 100 m) and writes the list to `dedupe-<UTC time>.log`; `--apply` (server stopped) backs up and deletes the duplicates; [docs/DEDUPE.md](docs/DEDUPE.md) |
+| `python deposits_cli.py totp` | New authenticator key for the admin page (`ADMIN_TOTP`) |
 | `python deposits_cli.py import FILE [--check]` | Deposits from a JSON file (see [Porting your own data](#porting-your-own-data-into-this-server)); `--check` writes nothing |
 
 ## Keys and upload tokens
@@ -357,6 +400,14 @@ CREATE TABLE commander (
     trial_until  DATETIME                        -- set: upload only until then; 9999-12-31: until allowed
 );
 
+CREATE TABLE admin_login (                        -- admin page login of a commander with role admin
+    commander_id INTEGER PRIMARY KEY REFERENCES commander (id) ON DELETE CASCADE,
+    password     VARCHAR(200),                   -- scrypt salt:hash; NULL: link not used yet
+    totp_key     VARCHAR(64) NOT NULL,           -- base32
+    invite       VARCHAR(64) UNIQUE,             -- sha256 of the one-time link
+    invite_until DATETIME
+);
+
 CREATE TABLE deposit (
     id               INTEGER PRIMARY KEY,
     system_id        INTEGER REFERENCES system (id),
@@ -392,7 +443,7 @@ CREATE TABLE upload_token (
 CREATE TABLE setting (name VARCHAR(40) PRIMARY KEY, value VARCHAR(200) NOT NULL);   -- token_secret, db_version
 ```
 
-`setting` `db_version` is the release that last changed the schema (`1.5.0`);
+`setting` `db_version` is the release that last changed the schema (`2.0.0`);
 none in a db from before 1.5.0. In a db `upgrade` brought from an older release,
 `commander.role_id` and `deposit.terrain_id` are added columns: nullable in the
 DDL, filled by `upgrade`.

@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.0
+
+Database: new table `admin_login`, `db_version` 2.0.0 (`upgrade`, run by `update` and `install`). New package: segno (QR code).
+
+- Further admins with a login of their own: *Make admin*, then *Login link* on the commander's card gives a one-time link (24 h); behind it the person sets a password and scans a QR code. Only the main login makes links and backups, changes roles, and disables or deletes admins. The log names who changed what.
+- Admin page: a login page in place of the browser's password box (Basic auth is gone; scripts that sent it must log in at `/login`). A login ends after 12 h, with *Log out*, and at a server restart.
+- Optional authenticator code (TOTP): `deposits_cli.py totp` makes the key, `ADMIN_TOTP` in `.env` turns it on. Each code works once.
+- Guess limit: 10 wrong logins per address (IPv6: per /64) and 100 of all addresses in 10 min. Before, a faked `X-Forwarded-For` gave unlimited guesses on a request from the same machine (a proxy there, or the SSH tunnel), and 10 wrong guesses through a proxy locked out the admin too. Now whoever is logged in stays in, and the server machine itself is exempt from the 100.
+- Server log: each login, logout and wrong login with its address.
+- `ADMIN_PROXY`: the https proxy in front of a public admin page; needs `ADMIN_TOTP`, accepts only https. Without it, a request with proxy headers is refused (403): an admin page that was reachable through Caddy or a Cloudflare Tunnel against the README stops working until both are set; the log names the reason. [README.md](README.md#admin-page-on-the-internet).
+- A malformed `Origin` header gives 403 (before: error 500). Forms over 16 KB refused before the login; `X-Content-Type-Options`, and HSTS over https.
+- The login check reads the path from the request line, not from a URL built with the `Host` header.
+- E2E: check 31 (one-time links), check 30 (proxy played by the test, no real nginx), check 26 with the login page. `deposits_server_e2e.py` 223/223, `requests_e2e.py` 32/32, `import_e2e.py` 10/10, `dedupe_e2e.py` 26/26.
+
 ## 1.6.2
 
 No database change.

@@ -1,23 +1,19 @@
 """Admin web UI: commanders and keys, status, backups, find and delete deposits.
 
 Runs in the server process (deposits_server lifespan) on ADMIN_HOST:ADMIN_PORT,
-default 127.0.0.1:9001, only when ADMIN_PASSWORD (12+ characters) is set. HTTP Basic auth,
-any user name. Plain http: keep the port off the https proxy and the internet (127.0.0.1,
-a LAN address, or an SSH tunnel).
+default 127.0.0.1:9001, only when ADMIN_PASSWORD (12+ characters) is set. Login and sessions:
+deposits_login. Plain http: 127.0.0.1, a LAN address or an SSH tunnel; on the internet only behind
+an https proxy named in ADMIN_PROXY, with ADMIN_TOTP.
 """
-import base64
-import binascii
-import collections
+import contextvars
 import datetime
 import html
 import ipaddress
 import logging
 import math
 import os
-import secrets
 import socket
 import threading
-import time
 import unicodedata
 import urllib.parse
 
@@ -29,20 +25,18 @@ import sqlalchemy.orm
 import uvicorn
 
 import deposits_config
+import deposits_login
 import deposits_orm
 import deposits_update
 import deposits_util
 
-PASSWORD = deposits_config.get('ADMIN_PASSWORD', '')
+# Read by install.sh / install.bat.
+PASSWORD = deposits_login.PASSWORD
 HOST = deposits_config.get('ADMIN_HOST', '127.0.0.1')
 PORT = deposits_config.get('ADMIN_PORT', 9001)
 
-# Characters.
-MIN_PASSWORD = 12
-
-# Wrong passwords per client address within FAIL_WINDOW_S; then 429.
-FAILS_ALLOWED = 10
-FAIL_WINDOW_S = 600
+# Bytes of a form; the longest is a commander name.
+MAX_FORM = 16 * 1024
 
 # Deposits on the Deposits page, newest uploads first; then grouped by system.
 LIST_MAX = 2000
@@ -56,13 +50,13 @@ TRIAL_DAYS = (3, 7, 14, 30, 90)
 logger = logging.getLogger('deposits_server')
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-# Client address -> monotonic times of wrong passwords.
-_fails = collections.defaultdict(collections.deque)
-_fails_lock = threading.Lock()
+# Who sends the request, set by guard: '' main login, else the commander's name.
+_admin = contextvars.ContextVar('admin')
 
 # Referrer-Policy: no-referrer makes browsers send Origin: null on POST.
 HEADERS = {
     'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin',
     'Content-Security-Policy': ("default-src 'none'; style-src 'unsafe-inline'; "
@@ -153,6 +147,11 @@ tr.dim td { color: var(--dim); } td form { margin: 0; }
 .key code { display: block; padding: 12px 16px; background: var(--panel);
   border: 1px solid var(--accent); font-size: 15px; overflow-wrap: anywhere; }
 p { margin: 0; }
+.login { max-width: 360px; margin: 12vh auto; padding: 24px; }
+.login.wide { max-width: 520px; margin-top: 4vh; display: block; }
+.login.wide > * { margin-bottom: 16px; } .qr svg { display: block; max-width: 100%; }
+.login form { display: flex; flex-direction: column; gap: 8px; }
+.side .out { margin-top: auto; }
 """
 
 LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0a43a" '
@@ -180,8 +179,8 @@ def _local(host):
 
 
 def start():
-    """Admin UI in a daemon thread. Off, with an ERROR line, when ADMIN_PASSWORD is under
-    12 characters, ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
+    """Admin UI in a daemon thread. Off, with an ERROR line, on a setting deposits_login
+    refuses, when ADMIN_HOST is not a loopback/LAN address, or ADMIN_PORT is taken;
     the upload server runs on.
     Details: docs/code.md#deposits_admin
     """
@@ -189,9 +188,9 @@ def start():
         logger.info('admin UI off: ADMIN_PASSWORD not set in .env')
         return
 
-    if len(PASSWORD) < MIN_PASSWORD:
-        logger.error(f'admin UI off: ADMIN_PASSWORD in .env needs {MIN_PASSWORD} characters '
-                     f'or more')
+    error = deposits_login.settings_error()
+    if error:
+        logger.error(f'admin UI off: {error}')
         return
 
     if not _local(HOST):
@@ -208,9 +207,13 @@ def start():
 
     # log_config None: the default one would reset the handlers of deposits_log.start().
     server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level='warning',
-                                           log_config=None))
+                                           log_config=None,
+                                           proxy_headers=bool(deposits_login.PROXY),
+                                           forwarded_allow_ips=deposits_login.PROXY))
     threading.Thread(target=server.run, name='admin', daemon=True).start()
-    logger.info(f'admin UI on http://{HOST}:{PORT}/ (password: ADMIN_PASSWORD in .env)')
+    code = 'on' if deposits_login.TOTP_KEY else 'off'
+    logger.info(f'admin UI on http://{HOST}:{PORT}/ (password: ADMIN_PASSWORD in .env, '
+                f'authenticator code {code})')
 
 
 def _now():
@@ -218,80 +221,94 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
-def _password_ok(header):
-    """Whether an `Authorization: Basic` header carries PASSWORD (any user name)."""
-    scheme, _, encoded = (header or '').partition(' ')
-    if scheme.lower() != 'basic':
-        return False
-
-    try:
-        decoded = base64.b64decode(encoded, validate=True).decode('utf-8')
-    except (binascii.Error, UnicodeDecodeError):
-        return False
-
-    _, _, given = decoded.partition(':')
-
-    return secrets.compare_digest(given.encode(), PASSWORD.encode())
-
-
-def _locked(client, failed=False):
-    """True when `client` had FAILS_ALLOWED wrong passwords in FAIL_WINDOW_S;
-    with `failed` counts one more."""
-    now = time.monotonic()
-
-    with _fails_lock:
-        times = _fails[client]
-        while times and now - times[0] > FAIL_WINDOW_S:
-            times.popleft()
-
-        if failed:
-            times.append(now)
-
-        return len(times) >= FAILS_ALLOWED
-
-
 def _same_origin(request):
     """POST from a page of this UI: Sec-Fetch-Site same-origin (browsers set it, pages cannot),
-    else Origin host:port equal to Host. Blocks forms posted from other sites (Basic auth is sent
-    along)."""
+    else Origin host:port equal to Host. Blocks forms posted from other sites."""
     site = request.headers.get('sec-fetch-site')
     if site is not None:
         return site == 'same-origin'
 
-    origin = request.headers.get('origin')
+    try:
+        origin = urllib.parse.urlsplit(request.headers.get('origin', '')).netloc
+    except ValueError:
+        return False
 
-    return bool(origin) and urllib.parse.urlsplit(origin).netloc == request.headers.get('host')
+    return bool(origin) and origin == request.headers.get('host')
 
 
-def _text(message, status, headers=HEADERS):
-    return fastapi.responses.PlainTextResponse(message, status, headers=headers)
+def _text(message, status):
+    return fastapi.responses.PlainTextResponse(message, status)
+
+
+def _refusal(request):
+    """(message, status) for a request that gets no page, None when it may go on."""
+    error = deposits_login.proxy_error(request)
+    if error:
+        return f'Refused: {error}', 403
+
+    if request.method != 'POST':
+        return None
+
+    length = request.headers.get('content-length', '')
+    if not (length.isascii() and length.isdigit()) or 'transfer-encoding' in request.headers:
+        return 'Content-Length required', 411
+
+    if int(length) > MAX_FORM:
+        return f'Form over {MAX_FORM} bytes', 413
+
+    if not _same_origin(request):
+        return 'Refused: form not sent from this admin page.', 403
+
+    return None
 
 
 @app.middleware('http')
 async def guard(request, call_next):
-    """Password, guess limit, same-origin POSTs, security headers on every answer.
+    """Proxy rules, form size, same-origin POSTs, session, security headers on every answer.
+    Without a session only /login and one-time links.
     Details: docs/code.md#deposits_admin
     """
-    client = request.client.host if request.client else '?'
-    if _locked(client):
-        return _text('Too many wrong passwords: wait 10 minutes.', 429)
+    refused = _refusal(request)
 
-    header = request.headers.get('authorization')
-    if not _password_ok(header):
-        if header:
-            _locked(client, failed=True)
+    # Not request.url.path: that one is parsed from the Host header, too.
+    path = request.scope['path']
+    is_open = path == '/login' or path.startswith('/invite/')
+    who = None
 
-        challenge = 'Basic realm="RhinoSpotter team server", charset="UTF-8"'
-        return _text('Password required (ADMIN_PASSWORD in .env).', 401,
-                     headers={**HEADERS, 'WWW-Authenticate': challenge})
+    if not refused and not is_open:
+        who = deposits_login.logged_in(request)
+        _admin.set(who)
 
-    if request.method == 'POST' and not _same_origin(request):
-        return _text('Refused: form not sent from this admin page.', 403)
+    if refused:
+        response = _text(*refused)
+    elif is_open or who is not None:
+        response = await call_next(request)
+    else:
+        response = _back('/login')
 
-    response = await call_next(request)
     response.headers.update(HEADERS)
+    if request.url.scheme == 'https':
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000'
 
     return response
+
+
+def _log(message):
+    """INFO line of a change, with the name of the admin unless it is the main login."""
+    who = _admin.get()
+    logger.info(f'admin{f" {who!r}" if who else ""}: {message}')
+
+
+def _main_login():
+    """Dependency: 403 unless the main login sends the request."""
+    if _admin.get() != '':
+        raise fastapi.HTTPException(403, 'Only the main login (ADMIN_PASSWORD) can do this.')
+
+
+def _may_change(commander):
+    """403 when an invited admin changes another admin, or themselves."""
+    if commander.role.name == 'admin':
+        _main_login()
 
 
 def _e(value):
@@ -307,21 +324,28 @@ def _plural(count, word):
     return f'{count} {word}{"s" if count != 1 else ""}'
 
 
+def _html(title, inner, status=200):
+    """Whole HTML document around `inner`."""
+    return fastapi.responses.HTMLResponse(
+        f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{_e(title)} · RhinoSpotter team server</title><style>{STYLE}</style>'
+        f'</head><body>{inner}</body></html>', status)
+
+
 def _page(title, body, here=''):
     """Whole page: side bar with NAV (`here` = the href marked current), `title` as h1,
     then `body`."""
     links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
                     for href, label in NAV)
 
-    return fastapi.responses.HTMLResponse(
-        f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
-        f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{_e(title)} · RhinoSpotter team server</title><style>{STYLE}</style>'
-        f'</head><body><div class="shell"><aside class="side"><div class="brand">{LOGO}'
+    return _html(title, (
+        f'<div class="shell"><aside class="side"><div class="brand">{LOGO}'
         f'<div><b>RHINOSPOTTER</b>'
         f'<span>team server {_e(deposits_update.VERSION)}</span></div></div>'
-        f'<nav aria-label="Sections">{links}</nav></aside>'
-        f'<main><h1>{_e(title)}</h1>{body}</main></div></body></html>')
+        f'<nav aria-label="Sections">{links}</nav>'
+        f'<form class="out" method="post" action="/logout"><button>Log out</button></form></aside>'
+        f'<main><h1>{_e(title)}</h1>{body}</main></div>'))
 
 
 def _back(to='/'):
@@ -370,7 +394,21 @@ def _release_line():
     return 'off', 'Server running · release not checked yet, or no network'
 
 
-def _commander_card(c, spotted, now):
+def _login_state(login, now):
+    """What the card of a commander with role admin says about their admin login."""
+    if login is None:
+        return 'no admin login yet'
+
+    if login.password is not None:
+        return 'admin login set up'
+
+    if login.invite_until < now:
+        return 'one-time link too old, not used'
+
+    return f'one-time link open until {_when(login.invite_until)}'
+
+
+def _commander_card(c, spotted, now, login=None):
     """One commander card on the control room: badge, key start, role, actions."""
     on = c.active
     trial = deposits_util.on_trial(c, now)
@@ -395,8 +433,29 @@ def _commander_card(c, spotted, now):
         allow = (f'<form method="post" action="/commanders/{c.id}/trial">'
                  f'<button class="ghost">Allow download now</button></form>')
 
-    other_role = 'user' if c.role.name == 'admin' else 'admin'
-    role_button = 'Make user' if c.role.name == 'admin' else 'Make admin'
+    is_admin = c.role.name == 'admin'
+    other_role = 'user' if is_admin else 'admin'
+    role_button = 'Make user' if is_admin else 'Make admin'
+    main = _admin.get() == ''
+    state = f'<div class="dim">{_login_state(login, now)}</div>' if is_admin else ''
+
+    link = ''
+    if main and is_admin and on:
+        link = (f'<form method="post" action="/commanders/{c.id}/invite"><button class="ghost">'
+                f'{"New login link" if login else "Login link"}</button></form>')
+
+    role = (f'<form method="post" action="/commanders/{c.id}/role">'
+            f'<input type="hidden" name="role" value="{other_role}">'
+            f'<button>{role_button}</button></form>')
+
+    # Only the main login changes admins and roles.
+    change = ''
+    if main or not is_admin:
+        change = (f'<form method="post" action="/commanders/{c.id}/active">'
+                  f'<input type="hidden" name="active" value="{0 if on else 1}">'
+                  f'<button>{"Disable" if on else "Enable"}</button></form>'
+                  f'{role if main else ""}'
+                  + _confirm(f'/commanders/{c.id}/delete', 'Delete...', c.name, 'Delete'))
     deposits_link = f'/deposits?commander={urllib.parse.quote(c.name)}'
 
     return (f'<div class="card"><div class="head"><b>{_e(c.name)}</b>'
@@ -404,14 +463,7 @@ def _commander_card(c, spotted, now):
             f'<div class="mono dim">key <code>{_e(c.access_key[:4])}...</code> · '
             f'{_e(c.role.name)} · '
             f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{until}'
-            f'<div class="acts">{allow}<form method="post" action="/commanders/{c.id}/active">'
-            f'<input type="hidden" name="active" value="{0 if on else 1}">'
-            f'<button>{"Disable" if on else "Enable"}</button></form>'
-            f'<form method="post" action="/commanders/{c.id}/role">'
-            f'<input type="hidden" name="role" value="{other_role}">'
-            f'<button>{role_button}</button></form>'
-            + _confirm(f'/commanders/{c.id}/delete', 'Delete...', c.name, 'Delete')
-            + '</div></div>')
+            f'{state}<div class="acts">{allow}{link}{change}</div></div>')
 
 
 def _home_counts(session):
@@ -446,10 +498,131 @@ def _home_counts(session):
     return live, deleted, newest, spotted, commanders, gone
 
 
+def _login_page(message='', status=200):
+    named = deposits_login.has_named()
+    name = ''
+    if named:
+        name = ('<label for="name">Commander name</label>'
+                '<input id="name" name="name" autocomplete="username" autofocus>'
+                '<p class="dim">Empty: main login with ADMIN_PASSWORD from .env.</p>')
+
+    code = ''
+    if deposits_login.TOTP_KEY or named:
+        code = ('<label for="code">Code from the authenticator app</label>'
+                '<input id="code" name="code" inputmode="numeric" maxlength="7" '
+                f'autocomplete="one-time-code"{" required" if deposits_login.TOTP_KEY else ""}>'
+                '<p class="dim">Each code works once: after a login wait for the next one.</p>')
+
+    hint = '' if named else '<p class="dim">ADMIN_PASSWORD in .env on the server.</p>'
+
+    return _html('Log in', (
+        f'<main class="panel login"><h1>Log in</h1><p class="bad">{_e(message)}</p>'
+        f'<form method="post" action="/login">{name}<label for="password">Password</label>'
+        f'<input id="password" name="password" type="password" '
+        f'autocomplete="current-password" required{"" if named else " autofocus"}>{code}'
+        f'<button class="primary">Log in</button></form>{hint}</main>'), status)
+
+
+def _logged_in(request, token):
+    """To the control room, with the session cookie."""
+    response = _back()
+    response.set_cookie(deposits_login.COOKIE, token, max_age=deposits_login.SESSION_S,
+                        httponly=True, samesite='strict', secure=request.url.scheme == 'https')
+
+    return response
+
+
+@app.get('/login')
+def login_page():
+    return _login_page()
+
+
+@app.post('/login')
+def login(request: fastapi.Request, name: str = fastapi.Form(''),
+          password: str = fastapi.Form(''), code: str = fastapi.Form('')):
+    token, message, status = deposits_login.log_in(request, name, password, code)
+    if token is None:
+        return _login_page(message, status)
+
+    return _logged_in(request, token)
+
+
+def _invite_page(token, message='', status=200):
+    """Page behind a one-time link: QR code, then password and code. 404 when not valid."""
+    # Here, so that without the package only this page fails, not the upload server.
+    import segno
+
+    with deposits_orm.SessionFactory() as session:
+        login = deposits_login.invited(session, token)
+
+    if login is None:
+        return _html('Link not valid', (
+            '<main class="panel login"><h1>Link not valid</h1><p>It was used already, is older '
+            f'than {deposits_login.INVITE_H} hours, or there is a newer one. Ask for a new '
+            'link.</p></main>'), 404)
+
+    name = login.commander.name
+    uri = deposits_login.totp_uri(login.totp_key, f'RhinoSpotter {name}')
+    picture = segno.make(uri, micro=False).svg_inline(scale=5, dark='#000', light='#fff')
+
+    return _html('Admin login', f"""
+<main class="panel login wide"><h1>Admin login for {_e(name)}</h1>
+<p>1. Scan this with an authenticator app (Google Authenticator, Aegis, ...). On the phone itself:
+<a href="{_e(uri)}">open it in the app</a>. Or type the key in:
+<code class="clip">{_e(login.totp_key)}</code></p>
+<div class="qr">{picture}</div>
+<p>2. Choose a password, {deposits_login.MIN_PASSWORD} characters or more, and type the code the app
+shows now.</p><p class="bad">{_e(message)}</p>
+<form method="post" action="/invite/{urllib.parse.quote(token)}">
+<input name="name" value="{_e(name)}" autocomplete="username" readonly aria-label="Commander name">
+<label for="password">New password</label><input id="password" name="password" type="password"
+minlength="{deposits_login.MIN_PASSWORD}" maxlength="{deposits_login.MAX_PASSWORD}"
+autocomplete="new-password" required>
+<label for="repeat">The same again</label><input id="repeat" name="repeat" type="password"
+autocomplete="new-password" required>
+<label for="code">Code from the app</label><input id="code" name="code" inputmode="numeric"
+maxlength="7" autocomplete="one-time-code" required>
+<button class="primary">Save and log in</button></form>
+<p class="dim">The link works once, until {_when(login.invite_until)}. Do not pass it or the QR
+code on.</p></main>""", status)
+
+
+@app.get('/invite/{token}')
+def invite_page(token: str):
+    return _invite_page(token)
+
+
+@app.post('/invite/{token}')
+def use_invite(request: fastapi.Request, token: str, password: str = fastapi.Form(''),
+               repeat: str = fastapi.Form(''), code: str = fastapi.Form('')):
+    # A made-up link never waits for, or holds up, an upload (WRITE_LOCK).
+    with deposits_orm.SessionFactory() as session:
+        if deposits_login.invited(session, token) is None:
+            return _invite_page(token)
+
+    opened, message = deposits_login.accept(request, token, password, repeat, code)
+    if opened is None:
+        return _invite_page(token, message, 400)
+
+    return _logged_in(request, opened)
+
+
+@app.post('/logout')
+def logout(request: fastapi.Request):
+    deposits_login.log_out(request)
+
+    response = _back('/login')
+    response.delete_cookie(deposits_login.COOKIE)
+
+    return response
+
+
 @app.get('/')
 def home():
     with deposits_orm.SessionFactory() as session:
         live, deleted, newest, spotted, commanders, gone = _home_counts(session)
+        statement = sa.select(deposits_orm.AdminLogin)
+        logins = {row.commander_id: row for row in session.scalars(statement)}
 
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
     copies = _backups()
@@ -471,7 +644,13 @@ def home():
     else:
         last = '<span class="bad">none yet</span>'
 
-    cards = ''.join(_commander_card(c, spotted, now) for c in commanders)
+    backup_now = ''
+    if _admin.get() == '':
+        backup_now = ('<form method="post" action="/backup">'
+                      '<button class="ghost">Back up now</button></form>')
+
+    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id))
+                    for c in commanders)
     cards = cards or '<p class="dim">No commanders yet: add one above.</p>'
     trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
     gone_text = f' · {gone} deleted' if gone else ''
@@ -489,7 +668,7 @@ def home():
 <span class="big">{size_mb:.1f}<small class="dim"> MB</small></span>
 <span class="dim">{len(copies)} backups kept</span></div>
 <div class="card stat"><span class="label">Last backup</span><span id="last-backup">{last}</span>
-<form method="post" action="/backup"><button class="ghost">Back up now</button></form></div>
+{backup_now}</div>
 </div>
 <section id="commanders"><div class="bar"><h2>Commanders</h2>
 <span class="dim">{active} active · {len(commanders) - active} disabled{gone_text}</span>
@@ -505,7 +684,10 @@ def home():
 Delete: the key stops for good and the commander leaves this list; their deposits stay, with their
 name. Adding the name again brings them back with a new key. Trial: uploads count, the team download
 waits until the date or Allow download now; then RhinoSpotter downloads every deposit at its next
-EDMC start or upload. Role admin: kept for a later admin login; uploads and downloads are the same.
+EDMC start or upload. Role admin: may use this admin page with a login of their own, set up by a
+one-time link; only the main login makes links and backups, changes roles, and disables or deletes
+admins.
+Uploads and downloads are the same.
 </p>
 </section>
 <section id="backups"><div class="bar"><h2>Backups</h2>
@@ -547,7 +729,7 @@ def add_commander(name: str = fastapi.Form(''), trial: str = fastapi.Form('')):
 
         session.commit()
 
-    logger.info(f'admin: commander {name!r} added{", upload only for now" if until else ""}')
+    _log(f'commander {name!r} added{", upload only for now" if until else ""}')
 
     trial_note = ''
     if until:
@@ -575,10 +757,11 @@ def _live_commander(session, commander_id):
 def set_active(commander_id: int, active: int = fastapi.Form(...)):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
+        _may_change(commander)
         commander.active = bool(active)
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} {"enabled" if active else "disabled"}')
+    _log(f'commander {commander.name!r} {"enabled" if active else "disabled"}')
 
     return _back()
 
@@ -587,6 +770,7 @@ def set_active(commander_id: int, active: int = fastapi.Form(...)):
 def delete_commander(commander_id: int, confirm: str = fastapi.Form('')):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
+        _may_change(commander)
 
         if confirm.strip() != commander.name:
             message = f'Type the name {_e(commander.name)} exactly to delete.'
@@ -595,7 +779,7 @@ def delete_commander(commander_id: int, confirm: str = fastapi.Form('')):
         deposits_util.delete_commander(session, commander, _now())
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} deleted')
+    _log(f'commander {commander.name!r} deleted')
 
     return _back()
 
@@ -607,12 +791,12 @@ def end_trial(commander_id: int):
         commander.trial_until = None
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} team download allowed')
+    _log(f'commander {commander.name!r} team download allowed')
 
     return _back('/#commanders')
 
 
-@app.post('/commanders/{commander_id}/role')
+@app.post('/commanders/{commander_id}/role', dependencies=[fastapi.Depends(_main_login)])
 def set_role(commander_id: int, role: str = fastapi.Form(...)):
     if role not in deposits_orm.ROLES:
         raise fastapi.HTTPException(400)
@@ -620,16 +804,50 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         commander.role = deposits_util.lookup(session, deposits_orm.Role, role)
+
+        # Admin again later: with a new link.
+        login = session.get(deposits_orm.AdminLogin, commander_id)
+        if role != 'admin' and login is not None:
+            session.delete(login)
+
         session.commit()
 
-    logger.info(f'admin: commander {commander.name!r} role {role}')
+    _log(f'commander {commander.name!r} role {role}')
 
     return _back()
 
 
-@app.post('/backup')
+@app.post('/commanders/{commander_id}/invite', dependencies=[fastapi.Depends(_main_login)])
+def make_invite(request: fastapi.Request, commander_id: int):
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        if commander.role.name != 'admin' or not commander.active:
+            raise fastapi.HTTPException(400, 'Not an active commander with role admin.')
+
+        token = deposits_login.invite(session, commander)
+        session.commit()
+
+    _log(f'one-time link for the admin login of {commander.name!r} made')
+
+    here_only = ''
+    if request.url.hostname in ('127.0.0.1', 'localhost', '::1'):
+        here_only = ('<p class="warn">This address works only on this PC. For someone else: '
+                     'open the admin page at its own address and make the link there.</p>')
+
+    address = f'{request.url.scheme}://{request.headers.get("host")}/invite/{token}'
+
+    return _page(f'Login link for {commander.name}', f"""
+<p>Shown only now. Send it to {_e(commander.name)} privately; it works once, for
+{deposits_login.INVITE_H} hours. An older link or login of theirs no longer works.</p>
+<p class="key"><code>{_e(address)}</code></p>
+{here_only}
+<p><a href="/#commanders">Back to the commanders</a></p>""")
+
+
+# Main login only: each copy pushes the oldest of 14 out, 14 clicks would end every undo.
+@app.post('/backup', dependencies=[fastapi.Depends(_main_login)])
 def backup_now():
-    logger.info(f'admin: backup {os.path.basename(deposits_util.backup())}')
+    _log(f'backup {os.path.basename(deposits_util.backup())}')
 
     return _back()
 
@@ -766,7 +984,7 @@ def delete_one(deposit_id: int, back: str = fastapi.Form('/deposits')):
         if deposit.deleted_time is None:
             _delete(session, [deposit])
             session.commit()
-            logger.info(f'admin: deposit {deposit_id} deleted')
+            _log(f'deposit {deposit_id} deleted')
 
     return _back(back if back.startswith('/deposits') else '/deposits')
 
@@ -792,6 +1010,6 @@ def delete_all(commander_id: int, confirm: str = fastapi.Form('')):
         _delete(session, rows)
         session.commit()
 
-    logger.info(f'admin: {len(rows)} deposits of {commander.name!r} deleted')
+    _log(f'{len(rows)} deposits of {commander.name!r} deleted')
 
     return _back('/deposits?' + urllib.parse.urlencode({'commander': commander.name}))
