@@ -212,14 +212,14 @@ manage.example.com {
 Your commanders enter `https://spots.example.com/submit`. The second block also needs `ADMIN_TOTP` and
 `ADMIN_PROXY=127.0.0.1` in `.env`, see [Admin page on the internet](#admin-page-on-the-internet).
 
-**Caddy on another machine of your network**, here the team server on `192.168.1.20` and Caddy on
-`192.168.1.10`: write `192.168.1.20` in place of `127.0.0.1` in the `Caddyfile`, and in `.env`:
+**Caddy on another machine of your network:** `<ip-host>` is the address of the team server,
+`<ip-caddy>` that of the Caddy machine. Write `<ip-host>` in place of `127.0.0.1` in the `Caddyfile`, and in `.env`:
 
 ```
-HOST=192.168.1.20
+HOST=<ip-host>
 # Only with the second block
-ADMIN_HOST=192.168.1.20
-ADMIN_PROXY=192.168.1.10
+ADMIN_HOST=<ip-host>
+ADMIN_PROXY=<ip-caddy>
 ADMIN_TOTP=<your key>
 ```
 
