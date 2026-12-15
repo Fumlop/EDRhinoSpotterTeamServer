@@ -206,7 +206,9 @@ def start():
         logger.error(f'admin UI off: port {PORT} on {HOST} is taken; set ADMIN_PORT in .env')
         return
 
-    server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level='warning'))
+    # log_config None: the default one would reset the handlers of deposits_log.start().
+    server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level='warning',
+                                           log_config=None))
     threading.Thread(target=server.run, name='admin', daemon=True).start()
     logger.info(f'admin UI on http://{HOST}:{PORT}/ (password: ADMIN_PASSWORD in .env)')
 

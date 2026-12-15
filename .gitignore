@@ -10,6 +10,7 @@ CLAUDE.md
 .claude/
 server.pid
 server.log
+logs/
 # E2E runs: a copy of the plugin db
 e2e/out/
 # Local only: plans and Claude permissions.

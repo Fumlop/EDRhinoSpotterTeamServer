@@ -248,3 +248,19 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
       or the team copy without `team` / the server id.
     Not covered here: the trial date passing (`e2e/requests_e2e.py` 28, planted
     date), the rendered page (`e2e/requests_e2e.py` 29: `admin-*.png` in its out folder).
+29. Log files (server 1.6.2), own servers with LOG_DAYS=3, LOG_MB=1 and planted
+    files. Ways it can fail, each checked:
+    - a file from before the last 3 days kept at start, or one of the 3 days or a
+      file with another name deleted;
+    - a file over 1 MB, or more than 3 log files left;
+    - a file open in another program (Windows refuses the delete): a request fails,
+      or the file stays after it is closed;
+    - restart on the same day: the newest file overwritten, or a new one each start;
+    - midnight, month end: lines in the wrong day's file, old days kept (the handler
+      alone with a planted date, the clock of a server is not changed);
+    - console redirected to a file growing with every request, or a pipe losing its
+      lines; check 25: requests after `update.bat` not in `logs/`, or its earlier
+      lines gone (Windows: that server has its own console, `server.log` stays empty);
+    - LOG_DIR not writable: no start, or no log at all.
+    Checks 6-28 read the server log from these files, so uvicorn, server and admin
+    lines are covered there. Not covered: disk full, systemd, Linux.

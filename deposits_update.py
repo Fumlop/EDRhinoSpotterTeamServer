@@ -6,7 +6,7 @@
                                         over this folder, install packages, upgrade the db,
                                         start run_server.sh / .bat again
 
-Kept on update: .env, .venv, backups/, the db, server.pid, server.log.
+Kept on update: .env, .venv, backups/, logs/, the db, server.pid, server.log.
 RELEASES (env TEAMSERVER_RELEASES) is the GitHub repo URL; its /releases/latest redirects to
 /releases/tag/<tag>.
 """
@@ -21,7 +21,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '1.6.1'
+VERSION = '1.6.2'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # PID_FILE: tests, a second server.
 PID_FILE = os.environ.get('PID_FILE') or os.path.join(HERE, 'server.pid')
 
-KEEP = ('.env', '.venv', 'backups', 'server.pid', 'server.log', '.git')
+KEEP = ('.env', '.venv', 'backups', 'logs', 'server.pid', 'server.log', '.git')
 TIMEOUT_S = 20
 
 # Windows GetExitCodeProcess value of a process that still runs.
@@ -195,7 +195,9 @@ def _copy(archive):
 
 
 def _start():
-    """run_server.sh / run_server.bat in the background, output appended to server.log."""
+    """run_server.sh / run_server.bat in the background; log in logs/ (deposits_log). Linux:
+    the output before deposits_log.start() and a crash go to server.log. Windows: the server
+    opens a console of its own (DETACHED_PROCESS), server.log stays empty."""
     log = open(os.path.join(HERE, 'server.log'), 'ab')
 
     if os.name == 'nt':
@@ -233,7 +235,7 @@ def _install(tag, archive, state):
 
     if state == 'stopped':
         _start()
-        print('Server started again; output in server.log.')
+        print('Server started again; log in logs/.')
 
     return code
 

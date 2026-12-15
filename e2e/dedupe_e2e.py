@@ -256,7 +256,8 @@ def main():
     env = dict(os.environ)
     # RATE_PER_MIN: two full rounds of 2600 bookmarks within a minute are 130+ requests.
     env.update(TEAMSERVER_RELEASES="http://127.0.0.1:9", DEPOSITS_DB=SERVER_DB, PORT=str(free_port()), RATE_PER_MIN="10000",
-               PID_FILE=os.path.join(OUT, "server.pid"), DEPOSITS_ENV=os.path.join(OUT, "empty.env"))
+               PID_FILE=os.path.join(OUT, "server.pid"), LOG_DIR=os.path.join(OUT, "logs"),
+               DEPOSITS_ENV=os.path.join(OUT, "empty.env"))
     open(env["DEPOSITS_ENV"], "w").close()
 
     # Client copy: test server ids only (the live ones are another server's).

@@ -18,6 +18,19 @@ answer with `changes` (download).
 | `_read(path)` | `.env` file -> `{KEY: value}` |
 
 
+## deposits_log
+
+| Function | What it does |
+|---|---|
+| `start()` | server and uvicorn log into `DayFiles`; drops a console that is redirected to a file; keeps the console when `LOG_DIR` cannot be written |
+| `DayFiles` | logging handler: `server-<date>.<n>.log`, next file each day and at `LOG_MB` |
+| `DayFiles._open(day, need)` | continue the newest file of the day or start the next, then `_prune` |
+| `DayFiles._prune(day)` | delete files older than `LOG_DAYS` days and the oldest over `LOG_DAYS` files |
+| `DayFiles._files()` | (date, n, path) of the log files, oldest first |
+| `_today()` | local date |
+| `_is_file(stream)` | stream is redirected to a file |
+
+
 ## deposits_orm
 
 | Function | What it does |
@@ -63,7 +76,7 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `_name_of(row)` | `row.name` or None |
 | `_backups()` | thread: `backup()` at start and every `BACKUP_HOURS` |
 | `_update_check()` | thread: release check every `UPDATE_CHECK_DAYS` |
-| `_lifespan(app)` | uvicorn start/stop: `server.pid`, threads, admin UI |
+| `_lifespan(app)` | uvicorn start/stop: log files, `server.pid`, threads, admin UI |
 
 
 ## deposits_util

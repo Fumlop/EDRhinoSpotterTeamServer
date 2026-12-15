@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (1.6.1) without
+How to bring a running team server to the newest release (1.6.2) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -38,6 +38,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 | 1.2.0 | `deposit.terrain`, `deposit.depleted_by_id`, `commander.deleted_time` | `upgrade` |
 | 1.3.0 | `commander.trial_until` | `upgrade` |
 | 1.4.0 | none | - |
+| 1.6.2 | none (log files in `logs/`) | - |
 | 1.6.1 | none | - |
 | 1.6.0 | no schema change; `deposit.planet_radius` filled from the body's other deposits; duplicates within 100 m marked deleted once (`setting` `dedupe_done`); `db_version` = `1.6.0` | `upgrade` |
 | 1.5.0 | tables `role`, `terrain`; `commander.role` -> `role_id`, `deposit.terrain` -> `terrain_id`, `deposit.system_address` -> `system.address`; `body` gets `system_id` and `journal_id` (journal BodyID); `system.name` and `body.name` no longer unique; `setting` `db_version` = `1.5.0` | `upgrade` |
@@ -86,9 +87,9 @@ the database over.
    lines of the new copy that replaced it (both fixed in 1.1.0).
 2. The update downloads the newest release, stops the server, backs up the
    database, copies the new files (keeps `.env`, the database and `backups/`),
-   runs `upgrade` and starts the server again. Output: `server.log`.
-3. Check `server.log` for the `upgrade` lines (as in A, step 6) and
-   `update check: 1.5.0 is current`.
+   runs `upgrade` and starts the server again. Its output shows the `upgrade`
+   lines (as in A, step 6).
+3. Check the newest file in `logs/` for `update check: <version> is current`.
 4. Check `/health` and the admin page (A, step 8). The admin page footer shows
    `version 1.5.0`.
 
@@ -161,7 +162,7 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
   in the server folder (`.venv/bin/python deposits_cli.py upgrade`, Windows
   `.venv\Scripts\python.exe deposits_cli.py upgrade`) and read its output.
 - **`upgrade` ends with an error**: nothing of its migration was kept. Send the
-  output and `server.log` to the issue tracker
+  output, `server.log` and the newest file in `logs/` (names commanders) to the issue tracker
   (https://github.com/Fumlop/EDRhinoSpotterTeamServer/issues).
 - **Back to the old version**: stop the server; copy the backup `upgrade`
   printed (`Backup: backups/ed_deposits-<UTC time>.db`, or in `backups/` the
