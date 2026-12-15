@@ -300,7 +300,7 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     from the test's own RFC 6238 code, checked against the RFC's test value. Session time cut to
     4 s in one server for the expiry.
 31. Further admins by one-time link, proxy played as in 30: link page, wrong entries, 6 uses at once,
-    mixed-up logins, rights of an invited admin, disable by command line, new and expired links (time
+    mixed-up logins, rights of an invited admin, the access key shown again (who may, not by GET), disable by command line, new and expired links (time
     moved in the db), made user, deleted, names in the log. The QR code is compared with one drawn
     from the same address; no phone reads it.
 32. Depleted marks 40 d old, own db, two commanders. Ways it can fail: never taken off; taken off

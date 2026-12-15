@@ -117,6 +117,9 @@ button { font: 500 13px "Segoe UI", system-ui, sans-serif; min-height: 36px; pad
 button:hover { border-color: var(--soft); color: var(--text); }
 button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent);
   font-weight: 600; }
+.inline { display: inline; }
+button.link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit;
+  text-decoration: underline; }
 button.ghost { color: var(--accent); border-color: var(--accent); }
 button.danger { color: var(--bad); border-color: var(--badedge); }
 input, select { font: 14px "Segoe UI", system-ui, sans-serif; min-height: 36px; padding: 0 10px;
@@ -454,9 +457,12 @@ def _commander_card(c, spotted, now, login=None):
             f'<input type="hidden" name="role" value="{other_role}">'
             f'<button>{role_button}</button></form>')
 
-    # Only the main login changes admins and roles.
+    # Only the main login changes admins and roles, and sees admins' keys.
     change = ''
+    show = ''
     if main or not is_admin:
+        show = (f' <form class="inline" method="post" action="/commanders/{c.id}/key">'
+                f'<button class="link">show</button></form>')
         change = (f'<form method="post" action="/commanders/{c.id}/active">'
                   f'<input type="hidden" name="active" value="{0 if on else 1}">'
                   f'<button>{"Disable" if on else "Enable"}</button></form>'
@@ -466,7 +472,7 @@ def _commander_card(c, spotted, now, login=None):
 
     return (f'<div class="card"><div class="head"><b>{_e(c.name)}</b>'
             f'<span class="badge{badge[1]}">{badge[0]}</span></div>'
-            f'<div class="mono dim">key <code>{_e(c.access_key[:4])}...</code> · '
+            f'<div class="mono dim">key <code>{_e(c.access_key[:4])}...</code>{show} · '
             f'{_e(c.role.name)} · '
             f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{until}'
             f'{state}<div class="acts">{allow}{link}{change}</div></div>')
@@ -771,16 +777,7 @@ def commanders_page(role: str = ''):
 {trial_options}<option value="open">when I allow it</option></select>
 <button class="primary">Add and show key</button></form></div>
 {_role_filter(commanders, role)}
-<div class="cards crew">{cards}</div>
-<p class="dim">Disable: key and uploads stop until Enable; their deposits stay in the team download.
-Delete: the key stops for good and the commander leaves this list; their deposits stay, with their
-name. Adding the name again brings them back with a new key. Trial: uploads count, the team download
-waits until the date or Allow download now; then RhinoSpotter downloads every deposit at its next
-EDMC start or upload. Role admin: may use this admin page with a login of their own, set up by a
-one-time link; only the main login makes links and backups, changes roles, and disables or deletes
-admins.
-Uploads and downloads are the same.
-</p>""", '/commanders')
+<div class="cards crew">{cards}</div>""", '/commanders')
 
 
 def _trial_until(trial):
@@ -822,7 +819,7 @@ def add_commander(name: str = fastapi.Form(''), trial: str = fastapi.Form('')):
                       f'{deposits_util.trial_end(until)}.</p>')
 
     return _page(f'{name} added', f"""
-<p>Access key, shown only now. Send it to {_e(name)} privately; it goes into RhinoSpotter's
+<p>Access key. Send it to {_e(name)} privately; it goes into RhinoSpotter's
 Settings, Access Key:</p>
 <p class="key"><code>{_e(commander.access_key)}</code></p>
 {trial_note}
@@ -849,6 +846,21 @@ def set_active(commander_id: int, active: int = fastapi.Form(...)):
     _log(f'commander {commander.name!r} {"enabled" if active else "disabled"}')
 
     return _back('/commanders')
+
+
+# POST: the key stays out of the browser history and of links from other sites.
+@app.post('/commanders/{commander_id}/key')
+def show_key(commander_id: int):
+    with deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+
+    _log(f'access key of commander {commander.name!r} shown')
+
+    return _page(f'Key of {commander.name}', f"""
+<p>Send it to {_e(commander.name)} privately; it goes into RhinoSpotter's Settings, Access Key:</p>
+<p class="key"><code>{_e(commander.access_key)}</code></p>
+<p><a href="/commanders">Back to the commanders</a></p>""")
 
 
 @app.post('/commanders/{commander_id}/delete')

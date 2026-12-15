@@ -21,7 +21,7 @@ FastAPI, Uvicorn, SQLAlchemy.
    A server without a screen (VPS, Pi): run `ssh -L 9001:127.0.0.1:9001 USER@SERVER` on your own
    PC, keep it open, and open the same address there.
 4. **Add your commanders.** Under Commanders type a name and press
-   *Add and show key*. The key is shown once: send it to that commander privately.
+   *Add and show key*. Send the key to that commander privately.
 5. **Make it reachable over https** (see [Reach it from the internet](#reach-it-from-the-internet)).
 6. **Each commander** enters the server URL and their key in
    EDMC > File > Settings > RhinoSpotter. That is all on their side.
@@ -43,7 +43,8 @@ Only the main login can disable or delete an admin, or change a role.
 
 | Button | What happens |
 |---|---|
-| Add and show key | New commander; the key is shown once. *Team download* picks when they start receiving (below). |
+| Add and show key | New commander with a key. *Team download* picks when they start receiving (below). |
+| show (behind the key) | Their key again, when they lost it. The log names who looked. Keys of admins: main login only. |
 | Disable / Enable | Disable stops their key at once (uploads refused). Their deposits stay for the team. Enable brings the same key back. |
 | Make admin / Make user | An admin can get a login for this page (*Login link*, see below); uploads and downloads are the same. |
 | Delete... | Type the name to confirm. The key stops for good and the commander leaves the list. Their deposits stay, with their name. Adding the name again gives a new key. |

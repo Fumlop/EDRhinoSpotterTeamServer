@@ -555,15 +555,25 @@ def admin_invite_checks(first_env, admin_port):
     folder = os.path.join(os.path.dirname(first_env["DEPOSITS_DB"]), "backups")
     copies = sorted(os.listdir(folder))
     denied = [visit(f"/commanders/{cid('E2E Bea')}/{what}", ada, data).status_code for what, data in
-              (("active", {"active": 0}), ("delete", {"confirm": "E2E Bea"}), ("role", {"role": "user"}), ("invite", {}))]
+              (("active", {"active": 0}), ("delete", {"confirm": "E2E Bea"}), ("role", {"role": "user"}), ("invite", {}), ("key", {}))]
     denied += [visit(f"/commanders/{cid('E2E Cy')}/role", ada, {"role": "admin"}).status_code,
                visit(f"/commanders/{cid('E2E Ada')}/invite", ada, {}).status_code, visit("/backup", ada, {}).status_code]
     allowed = [visit(f"/commanders/{cid('E2E Cy')}/active", ada, {"active": 0}).status_code, visit("/deposits", ada).status_code]
     state = db("SELECT c.name, c.active, r.name FROM commander c JOIN role r ON r.id = c.role_id "
                "WHERE c.name IN ('E2E Bea', 'E2E Cy') ORDER BY c.name")
-    check("31 an invited admin: no links, roles, backups, disabling or deleting of admins (403, not offered, nothing changed); commanders and deposits yes",
-          denied == [403] * 7 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
+    check("31 an invited admin: no links, roles, backups, disabling, deleting or keys of admins (403, not offered, nothing changed); commanders and deposits yes",
+          denied == [403] * 8 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
           and "/invite" not in home and "/role" not in home and "/backup" not in home and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
+
+    keys_of = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')"))
+    cy, shown_bea = f"/commanders/{cid('E2E Cy')}/key", visit(f"/commanders/{cid('E2E Bea')}/key", main, {}).text
+    shown_cy, by_link, no_login = visit(cy, ada, {}).text, visit(cy, main), visit(cy, None, {})
+    check("31 show key: an invited admin sees a user's key, the main login an admin's too; same key as before; not by GET, not without a login",
+          keys_of["E2E Cy"] in shown_cy and keys_of["E2E Bea"] in shown_bea and cy in home
+          and by_link.status_code == 405 and no_login.status_code == 303
+          and not any(k in by_link.text + no_login.text + home for k in keys_of.values())
+          and dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')")) == keys_of,
+          f"GET {by_link.status_code}, no login {no_login.status_code}")
 
     code, _ = cli("disable", "E2E Bea", env=first_env)
     off = [visit("/", bea).status_code, enter("E2E Bea", word_b, key_b)[0].status_code]

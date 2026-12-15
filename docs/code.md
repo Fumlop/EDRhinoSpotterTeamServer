@@ -131,7 +131,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `commanders_page(role)` | GET /commanders: add form, one card per commander; `?role=admin` or `user` |
 | `_role_filter(commanders, role)` | links All / Admins / Users |
 | `find(q, commander)` | GET /deposits: search, grouped by system |
-| `add_commander(name, trial)` | POST /commanders: add, show the key once |
+| `add_commander(name, trial)` | POST /commanders: add, show the key |
+| `show_key(id)` | POST /commanders/{id}/key: the key again; an admin's only for the main login |
 | `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
 | `set_role(id, role)` | POST /commanders/{id}/role; main login only. To user: the admin login is removed |
 | `end_trial(id)` | POST /commanders/{id}/trial: allow the download now |
