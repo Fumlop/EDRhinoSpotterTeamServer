@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.1
+
+No database change.
+
+- Deposits page: fixed column widths, the same in every system, and a fixed width for the system name. Before, each system's table had widths of its own, so a long name moved all columns beside it. Room for names as `Col 285 Sector QD-I c10-16 ABC 1 c` and commanders of 20 characters; longer ones wrap.
+- E2E: `new_key_browser.mjs` check 8 (columns at windows of 2200, 1440 and 700 px), 13/13; `deposits_server_e2e.py` 264/264, `update_e2e.py` 12/12.
+
 ## 2.0.0
 
 Database: new tables `admin_login` and `admin_session`, `db_version` 2.0.0 (`upgrade`, run by `update` and `install`). New package: segno (QR code).
