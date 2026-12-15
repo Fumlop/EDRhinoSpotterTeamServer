@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import e2eout
+import hashlib
 import hmac
 import html
 import pathlib
@@ -168,10 +169,20 @@ class AdminCookie(requests.auth.AuthBase):
 
 
 def admin_login(admin, password, code="", headers=None, name=""):
-    """POST /login as the form does -> (response, AdminCookie or None)."""
-    answer = requests.post(admin + "/login", data={"name": name, "password": password, "code": code}, timeout=10,
-                           headers={"Sec-Fetch-Site": "same-origin", **(headers or {})}, allow_redirects=False)
-    token = answer.cookies.get("rs_admin") or (re.search(r"rs_admin=([^;]+)", answer.headers.get("Set-Cookie", "")) or [None, None])[1]
+    """POST /login, then /login/code when the server asks for a code, as the forms do
+    -> (last response, AdminCookie or None)."""
+    headers = {"Sec-Fetch-Site": "same-origin", **(headers or {})}
+
+    def cookie(answer, name):
+        return (re.search(rf"\b{name}=([^;\s]+)", answer.headers.get("Set-Cookie", "")) or [None, None])[1]
+
+    answer = requests.post(admin + "/login", data={"name": name, "password": password}, timeout=10,
+                           headers=headers, allow_redirects=False)
+    waiting = cookie(answer, "rs_admin_code")
+    if answer.status_code == 200 and waiting:
+        answer = requests.post(admin + "/login/code", data={"code": code}, timeout=10, allow_redirects=False,
+                               headers={**headers, "Cookie": f"rs_admin_code={waiting}"})
+    token = cookie(answer, "rs_admin")
     return answer, AdminCookie(token) if token else None
 
 
@@ -187,6 +198,9 @@ def cli(*args, env):
     done = subprocess.run([VPY, "deposits_cli.py", *args], cwd=EXAMPLE, env=env,
                           capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
+
+
+WRONG_CODE = "Wrong code, or used already: wait for the next one."
 
 
 def admin_public_checks(first_env, admin_port, admin_closed_with):
@@ -241,9 +255,9 @@ def admin_public_checks(first_env, admin_port, admin_closed_with):
     http = requests.get(admin + "/login", headers=via("198.51.100.1", "http"), timeout=5).status_code
     nameless = requests.get(admin + "/login", headers={"X-Forwarded-Proto": "https"}, timeout=5).status_code
     https = requests.get(admin + "/login", headers=via("198.51.100.1"), timeout=5)
-    check("30 through the proxy: http 403, without X-Forwarded-For 403, https 200 with HSTS and a code field",
+    check("30 through the proxy: http 403, without X-Forwarded-For 403, https 200 with HSTS, no code asked on the first page",
           (http, nameless, https.status_code) == (403, 403, 200) and "max-age=" in https.headers.get("Strict-Transport-Security", "")
-          and 'name="code"' in https.text, f"{http}, {nameless}, {https.status_code}")
+          and 'name="code"' not in https.text, f"{http}, {nameless}, {https.status_code}")
 
     me = via("203.0.113.5")
     good = next_code()
@@ -254,14 +268,14 @@ def admin_public_checks(first_env, admin_port, admin_closed_with):
     texts = {re.search(r'class="bad">([^<]*)', r.text)[1] for r in said.values()}
     answer, auth = admin_login(admin, password, good, me)
     again, _ = admin_login(admin, password, good, me)
-    check("30 password and code needed: 401 without code, wrong, 60 s old, or wrong password, all with one message; "
+    check("30 password and code needed: 401 without code, wrong, 60 s old, or wrong password, the page says which; "
           "both right logs in; the same code again 401",
-          all(r.status_code == 401 for r in said.values()) and texts == {"Wrong password or code."}
+          all(r.status_code == 401 for r in said.values()) and texts == {"Wrong password.", WRONG_CODE}
           and answer.status_code == 303 and status(auth, me) == 200 and again.status_code == 401,
           f"{[r.status_code for r in said.values()]}, {texts}, {answer.status_code}, again {again.status_code}")
     flags = answer.headers.get("Set-Cookie", "").lower()
-    check("30 cookie over https: HttpOnly, Secure, SameSite=strict, 12 h",
-          all(f in flags for f in ("httponly", "secure", "samesite=strict", "max-age=43200")), re.sub(r"=[^;]{20,}", "=...", flags))
+    check("30 cookie over https: HttpOnly, Secure, SameSite=strict, 24 h",
+          all(f in flags for f in ("httponly", "secure", "samesite=strict", "max-age=86400")), re.sub(r"=[^;]{20,}", "=...", flags))
 
     shared = next_code()
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -296,10 +310,10 @@ def admin_public_checks(first_env, admin_port, admin_closed_with):
           out.status_code == 303 and status(auth, me) == 303 and status(tunnel_auth) == 200, f"{out.status_code}, {status(auth, me)}")
     stop_server(proc)
     said = log_text("public.log")
-    wrong_lines = said.count("admin: wrong login from")
+    wrong_lines = said.count("admin: wrong login from") + said.count("admin: right password, wrong code from")
     check("30 log: logins, wrong ones with the real address, refusals once, no line per refused guess; no password, key or code",
           "admin: login from 203.0.113.5" in said and "admin: wrong login from 198.51.100.7, 10 in 10 min" in said
-          and said.count("logins from 198.51.100.7 refused") == 1 and said.count("new logins refused") == 1
+          and said.count("logins from 198.51.100.7 refused") == 1 and said.count("new logins refused") == 1 and "right password, wrong code from 203.0.113.6" in said
           and wrong_lines == 100 and not any(secret in said for secret in (
               "10.1.2.", password, key, good, shared, "guess", "000000", "12345x", "wrong-password")),
           f"{wrong_lines} wrong-login lines")
@@ -321,17 +335,43 @@ def admin_public_checks(first_env, admin_port, admin_closed_with):
     stop_server(proc)
     proc, _ = start_server(EXAMPLE, elsewhere, "elsewhere.log")
     wait_for(up, 10)
-    check("30 a server restart logs everyone out", before == 200 and status(auth) == 303, f"{before}, then {status(auth)}")
+    after = status(auth)
+    stop_server(proc)
+    proc, _ = start_server(EXAMPLE, {**elsewhere, "ADMIN_PASSWORD": password + "-new"}, "elsewhere.log")
+    wait_for(up, 10)
+    changed = [status(auth)]
+    stop_server(proc)
+    proc, _ = start_server(EXAMPLE, elsewhere, "elsewhere.log")
+    wait_for(up, 10)
+    changed.append(status(auth))
+    token = auth.token
+    with contextlib.closing(sqlite3.connect(first_env["DEPOSITS_DB"])) as conn:
+        kept = str(conn.execute("SELECT * FROM admin_session").fetchall())
+    fast = [hashlib.sha256(t.encode()).hexdigest() for t in (password, f"{password}\n{key}", f"{password}\n")]
+    check("30 a login outlives a server restart; another ADMIN_PASSWORD ends it, also when the old one returns; db holds no token or fast hash of the password",
+          (before, after) == (200, 200) and changed == [303, 303] and not any(x in kept for x in (token, password, *fast)),
+          f"{before}, restart {after}, password changed {changed}")
     stop_server(proc)
 
-    short = ("import sys, uvicorn, deposits_login as l\nl.SESSION_S = 4\n"
+    short = ("import sys, uvicorn, deposits_login as l\nl.SESSION_S, l.CODE_S = 4, 1\n"
              "uvicorn.run('deposits_server:app', host='127.0.0.1', port=int(sys.argv[1]))")
     proc = subprocess.Popen([VPY, "-c", short, str(free_port())], cwd=EXAMPLE,
-                            env={**first_env, "ADMIN_PASSWORD": password, "LOG_DIR": log_dir("short-session.log")},
+                            env={**first_env, "ADMIN_PASSWORD": password, "ADMIN_TOTP": key, "LOG_DIR": log_dir("short-session.log")},
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     servers.append(proc)
     wait_for(up, 20)
-    _, auth = admin_login(admin, password)
+    same = {"Sec-Fetch-Site": "same-origin"}
+    half = requests.post(admin + "/login", data={"password": password}, headers=same, timeout=5)
+    halfway = half.cookies.get("rs_admin_code")
+    inside = requests.get(admin + "/", cookies={"rs_admin": halfway}, timeout=5, allow_redirects=False).status_code
+    time.sleep(1.5)
+    late = requests.post(admin + "/login/code", data={"code": next_code()}, cookies={"rs_admin_code": halfway},
+                         headers=same, timeout=5, allow_redirects=False)
+    check("30 after the password alone: code page, its cookie opens nothing; code after its time (cut to 1 s): password again",
+          half.status_code == 200 and 'name="code"' in half.text and inside == 303 and late.status_code == 401
+          and 'name="password"' in late.text and "rs_admin=" not in late.headers.get("Set-Cookie", ""),
+          f"{half.status_code}, {inside}, {late.status_code}")
+    _, auth = admin_login(admin, password, next_code())
     seen = []
     for _ in range(10):                                        # 5 s, a request every 0.5 s
         seen.append(status(auth))
@@ -420,12 +460,12 @@ def admin_invite_checks(first_env, admin_port):
     word = "Ada-long-password-1"
     early = enter("E2E Ada", word, key)[0].status_code
     bad = {"short": ("short", "short", totp(key, int(time.time()) // 30)), "differ": (word, word + "x", totp(key, int(time.time()) // 30)),
-           "code": (word, word, "000000"), "no code": (word, word, "")}
+           "code": (word, word, "000000")}
     wrong = {n: visit(path, None, dict(zip(("password", "repeat", "code"), v))) for n, v in bad.items()}
     texts = [re.search(r'class="bad">([^<]*)', r.text)[1] for r in wrong.values()]
-    check("31 before the link is used: login 401; short or differing password, wrong or no code 400 with the reason, link still open",
+    check("31 before the link is used: login 401; short or differing password, wrong code 400 with the reason, link still open",
           early == 401 and all(r.status_code == 400 and "Set-Cookie" not in r.headers for r in wrong.values())
-          and [t.split()[0] for t in texts] == ["Password:", "The", "Wrong", "Wrong"] and visit(path).status_code == 200,
+          and [t.split()[0] for t in texts] == ["Password:", "The", "Wrong"] and visit(path).status_code == 200,
           f"{early}, {texts}")
 
     good = code_of(key)
@@ -449,13 +489,49 @@ def admin_invite_checks(first_env, admin_port):
              "Ada, main password": ("E2E Ada", password, key), "Ada, no code": ("E2E Ada", word, ""),
              "main, Ada's password": ("", word, main_key), "Cy, no admin": ("E2E Cy", word, key), "nobody": ("E2E Nobody", word, key)}
     said = {n: enter(*t, visitor="203.0.113.77")[0] for n, t in tries.items()}
-    texts = {re.search(r'class="bad">([^<]*)', r.text)[1] for r in said.values()}
+    texts = {n: re.search(r'class="bad">([^<]*)', r.text)[1] for n, r in said.items()}
+    expected = {n: "Wrong name or password." for n in tries} | {"main, Ada's password": "Wrong password.",
+                "Ada, Bea's code": WRONG_CODE, "Ada, no code": WRONG_CODE}
     again = enter("E2E Ada", word, key)[0].status_code
     twice = admin_login(admin, word, totp(key, used[key]), via_proxy, "E2E Ada")[0].status_code
-    check("31 login by name: only own password with own code; 7 wrong mixes 401 with one message; the same code again 401; password stored as scrypt hash",
-          [r.status_code for r in said.values()] == [401] * 7 and texts == {"Wrong password or code."} and (again, twice) == (303, 401)
+    check("31 login by name: only own password with own code; 7 wrong mixes 401, an unknown name reads like a wrong password; the same code again 401; password stored as scrypt hash",
+          [r.status_code for r in said.values()] == [401] * 7 and texts == expected and (again, twice) == (303, 401)
           and word not in stored[0] and re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{128}", stored[0]) and stored[1] is None,
           f"{[r.status_code for r in said.values()]}, {texts}, right {again}, again {twice}")
+
+    visit("/commanders", main, {"name": "E2E Dee"})
+    visit(f"/commanders/{cid('E2E Dee')}/role", main, {"role": "admin"})
+    path_d, _, key_d = link("E2E Dee", main)
+    word_d = "Dee-long-password-4"
+    dee = visit(path_d, None, {"password": word_d, "repeat": word_d, "code": ""})
+    dee = AdminCookie(re.search(r"rs_admin=([^;]+)", dee.headers["Set-Cookie"])[1])
+    plain_in, dee2 = enter("E2E Dee", word_d, "")
+    wrong_d = enter("E2E Dee", word, "")[0].status_code
+    main_no_code = enter("", password, "")[0]
+    card = visit("/", main).text
+    check("31 set up without a code: in with name and password alone, no code page; the main login is still asked for its code",
+          visit("/", dee).status_code == 200 and plain_in.status_code == 303 and visit("/", dee2).status_code == 200
+          and wrong_d == 401 and main_no_code.status_code == 401 and 'name="code"' in main_no_code.text
+          and "set up, password only" in card and "set up, password and code" in card,
+          f"{plain_in.status_code}, wrong {wrong_d}, main without code {main_no_code.status_code}")
+
+    def ask(name, word):
+        answer = requests.post(admin + "/login", data={"name": name, "password": word}, headers={**via_proxy, "Sec-Fetch-Site": "same-origin"},
+                               timeout=10, allow_redirects=False)
+        return re.search(r"rs_admin_code=([^;]+)", answer.headers.get("Set-Cookie", ""))[1]
+
+    def code_for(waiting, code):
+        cookie = {"Cookie": f"rs_admin_code={waiting}"} if waiting else {}
+        return requests.post(admin + "/login/code", data={"code": code}, headers={**via_proxy, **cookie, "Sec-Fetch-Site": "same-origin"},
+                             timeout=10, allow_redirects=False).status_code
+    waiting = ask("E2E Ada", word)
+    skips = [code_for("", code_of(key)), code_for("made-up", code_of(main_key)), code_for(waiting, code_of(main_key))]
+    cli("disable", "E2E Ada", env=first_env)
+    skips.append(code_for(waiting, code_of(key)))
+    cli_back = visit(f"/commanders/{cid('E2E Ada')}/active", main, {"active": 1}).status_code
+    right = code_for(waiting, code_of(key))
+    check("31 code page: no password first, a made-up cookie, another login's code, or disabled meanwhile 401; then right 303, once",
+          skips == [401] * 4 and cli_back == 303 and right == 303 and code_for(waiting, code_of(key)) == 401, f"{skips}, right {right}")
 
     def seconds(name):
         start = time.perf_counter()
@@ -508,9 +584,11 @@ def admin_invite_checks(first_env, admin_port):
     visit(f"/commanders/{cid('E2E Ada')}/role", main, {"role": "user"})
     visit(f"/commanders/{cid('E2E Bea')}/delete", main, {"confirm": "E2E Bea"})
     outside = [visit("/", ada).status_code, visit("/", bea).status_code]
+    visit(f"/commanders/{cid('E2E Dee')}/delete", main, {"confirm": "E2E Dee"})
+    outside.append(visit("/", dee).status_code)
     left = db("SELECT count(*) FROM admin_login")[0][0]
     check("31 made user, or deleted: session ends, the login row is gone; the main login stays in",
-          inside == [200, 200] and outside == [303, 303] and left == 0 and visit("/", main).status_code == 200, f"{inside}, {outside}, {left} rows")
+          inside == [200, 200] and outside == [303] * 3 and left == 0 and visit("/", main).status_code == 200, f"{inside}, {outside}, {left} rows")
 
     sly = [requests.get(admin + "/", headers={"Host": h}, timeout=5, allow_redirects=False).status_code for h in ("a/login?x=", "a/invite/?x=")]
     check("31 Host header made to look like /login or /invite/: no page without a login", 200 not in sly, sly)
@@ -522,7 +600,7 @@ def admin_invite_checks(first_env, admin_port):
     stop_server(proc)
 
     said = log_text("invite.log")
-    secret = [word, word_b, password, main_key, key, key_b, new_key, newer_key, good, *links]
+    secret = [word, word_b, word_d, key_d, waiting, password, main_key, key, key_b, new_key, newer_key, good, *links]
     check("31 log: who changed what (invited admin by name), links made and used; no password, key, code or link",
           "admin 'E2E Ada': commander 'E2E Cy' disabled" in said and "admin: one-time link for the admin login of 'E2E Ada' made" in said
           and "admin 'E2E Ada': one-time link used from 203.0.113.5" in said and "admin 'E2E Ada': login from 203.0.113.5" in said

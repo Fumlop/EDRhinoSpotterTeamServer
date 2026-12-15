@@ -33,7 +33,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 
 | Release | Database change | Done by |
 |---|---|---|
-| 2.0.0 | table `admin_login`; `db_version` = `2.0.0` | `upgrade` |
+| 2.0.0 | tables `admin_login`, `admin_session`; `db_version` = `2.0.0` | `upgrade` |
 | 1.0.0 | `deposit.planet_radius`, `rev`, `system_address`, `mined_again_time`; duplicate rows merged; table `upload_token` | `upgrade`, server start |
 | 1.1.0 | `deposit.deleted_time`, `commander.role`; table `setting` | `upgrade`, server start |
 | 1.2.0 | `deposit.terrain`, `deposit.depleted_by_id`, `commander.deleted_time` | `upgrade` |

@@ -165,7 +165,7 @@ class AdminLogin(Declarative_Base):
     # deposits_login.hash_password.
     password:       Mapped[str | None] = mapped_column(String(200), nullable=True)
 
-    # base32, 160 bit; new with every link.
+    # base32, 160 bit, new with every link; '' once set up without an authenticator app.
     totp_key:       Mapped[str] = mapped_column(String(64), nullable=False)
 
     # sha256 hex of the link's token; None once used.
@@ -173,6 +173,22 @@ class AdminLogin(Declarative_Base):
     invite_until:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
     commander:      Mapped["Commander"] = relationship("Commander", lazy="joined")
+
+
+class AdminSession(Declarative_Base):
+    """One login of the admin page; kept here so that it outlives a server restart."""
+    __tablename__ = "admin_session"
+
+    # sha256 hex of the cookie.
+    token:          Mapped[str] = mapped_column(String(64), primary_key=True)
+
+    # None: main login.
+    commander_id:   Mapped[int | None] = mapped_column(
+        ForeignKey("commander.id", ondelete="CASCADE"), nullable=True)
+
+    # deposits_login._opened_with: password or key changed since: no longer valid.
+    opened_with:    Mapped[str] = mapped_column(String(64), nullable=False)
+    expires:        Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
 
 
 class ImportState(Declarative_Base):

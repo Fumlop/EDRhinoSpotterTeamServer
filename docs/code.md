@@ -42,7 +42,7 @@ answer with `changes` (download).
 | `db_version(bind)` | `setting` `db_version`, or None (db from before 1.5.0) |
 | `_restrict(target)` | nullable foreign key column, ON DELETE RESTRICT |
 
-Tables: `AdminLogin` (admin page login of a commander), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
+Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is logged in), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
 `Deposit` (one row per deposit), `UploadToken`, `Setting`.
 
@@ -118,7 +118,8 @@ Tables: `AdminLogin` (admin page login of a commander), `System` (by `address`, 
 | `start()` | admin UI thread; off on a setting `deposits_login.settings_error()` names, when the host is not local, or the port taken |
 | `guard` | middleware: `_refusal`, then /login, /invite/ or a live session (else 303 to /login), security headers, HSTS over https; keeps who sends the request in `_admin` |
 | `_refusal(request)` | 403 proxy rules, 411 / 413 form over 16 KB before it is read, 403 POST from another site |
-| `login_page()`, `login(name, password, code)` | GET / POST /login: session cookie `rs_admin` (HttpOnly, SameSite=Strict, Secure over https) |
+| `login_code(code)` | POST /login/code: second page, only for logins with an authenticator key |
+| `login_page()`, `login(name, password)` | GET / POST /login: session cookie `rs_admin` (HttpOnly, SameSite=Strict, Secure over https) |
 | `logout()` | POST /logout: ends this session |
 | `invite_page(token)`, `use_invite(token, password, repeat, code)` | GET / POST /invite/{token}: page behind a one-time link; needs no session |
 | `make_invite(id)` | POST /commanders/{id}/invite: new one-time link, shown once; main login only |
@@ -138,7 +139,7 @@ Tables: `AdminLogin` (admin page login of a commander), `System` (by `address`, 
 | `_home_counts(session)` | numbers for the control room |
 | `_commander_card(c, spotted, now, login)` | one commander card; buttons only for what this admin may do |
 | `_login_state(login, now)` | admin login line on that card |
-| `_invite_page(token, message, status)` | QR code, key, password form; 404 page when the link is not valid |
+| `_invite_page(token, message, status)` | password form, folded the QR code and key; 404 page when the link is not valid |
 | `_logged_in(request, token)` | 303 to / with the session cookie |
 | `_release_line()` | banner text of the release check |
 | `_find_statement(q, commander)` | the search query of /deposits |
@@ -150,7 +151,8 @@ Tables: `AdminLogin` (admin page login of a commander), `System` (by `address`, 
 | `_confirm(action, summary, name, button)` | folded delete form, name typed to confirm |
 | `_back(to)` | 303 redirect |
 | `_text(message, status)` | plain text answer |
-| `_login_page(message, status)` | the login form; name field once a commander has an admin login, code field then or with `ADMIN_TOTP` |
+| `_login_page(message, status)`, `_code_page(message, status)` | first page (name field once a commander has an admin login), second page |
+| `_with_cookie(...)` | sets an HttpOnly, SameSite=Strict cookie, Secure over https |
 | `_html(title, inner, status)` | HTML document around `inner` |
 | `_same_origin(request)` | POST sent from this admin page |
 | `_local(host)` | loopback or LAN address |
@@ -164,17 +166,21 @@ Tables: `AdminLogin` (admin page login of a commander), `System` (by `address`, 
 
 ## deposits_login
 
-Main login: `ADMIN_PASSWORD`, `ADMIN_TOTP`. Further admins: table `admin_login`, always with a code.
-In memory: wrong logins of the last 10 min, sessions (sha256 of the token), the last code used per key.
-A restart logs everyone out and forgets wrong logins. The db (and its backups) holds the
+Main login: `ADMIN_PASSWORD`, `ADMIN_TOTP`. Further admins: table `admin_login`; a code only when they set one up (`totp_key` not empty).
+In memory: wrong logins of the last 10 min, the last code used per key; a restart forgets them.
+Sessions: table `admin_session` (sha256 of the cookie), so a login outlives a restart. The db (and its backups) holds the
 authenticator keys in clear, passwords as scrypt hashes, links as sha256.
 
 | Function | What it does |
 |---|---|
 | `settings_error()` | why the admin UI stays off: password under 12 characters, `ADMIN_TOTP` not base32 or under 16 bytes, `ADMIN_PROXY` not addresses, trusting all, or without `ADMIN_TOTP` |
 | `proxy_error(request)` | no `ADMIN_PROXY`: any `X-Forwarded-*` / `Forwarded` header refused. With it: https only, `X-Forwarded-For` required; plain http only from loopback without these headers (SSH tunnel). Each reason once in the log |
-| `log_in(request, name, password, code)` | session token, or the message and status for the login page. Refused before the check: 10 wrong per address, 100 of all addresses in 10 min (loopback exempt from the 100). Refused tries are not counted or logged, so `_fails` stays at 110 entries at most |
-| `logged_in(request)` | `''` main login, commander name, or None; 12 h from the login. Reads `admin_login` on every request: a session with another key than the row's, or of a commander no longer an active admin, ends |
+| `log_in(request, name, password)` | first page: session token, or a token for `enter_code` (5 min, in memory) when the login has an authenticator key. Raises `Refused(message, status)` |
+| `enter_code(request, code)` | second page: session token; None when the password is to be entered again |
+| `_check_limit(request)` | `Refused` 429 before any check: 10 wrong per address, 100 of all addresses in 10 min (loopback exempt from the 100). Refused tries are not counted or logged, so `_fails` stays at 110 entries at most |
+| `_count_wrong(request, what)` | counts and logs a wrong password or code |
+| `_let_in(request, login)` | log line and new session |
+| `logged_in(request)` | `''` main login, commander name, or None; 24 h from the login. Reads `admin_session` and `admin_login` on every request: a session with another key than the row's, or of a commander no longer an active admin, ends |
 | `invite(session, commander)` | token of a one-time link, 24 h; new key, password cleared, so the old login ends |
 | `invited(session, token)` | the row a link opens, or None |
 | `accept(request, token, password, repeat, code)` | sets the password and logs in; used up only by success, under `WRITE_LOCK` |
@@ -182,14 +188,14 @@ authenticator keys in clear, passwords as scrypt hashes, links as sha256.
 | `_named(name)`, `_live(login)`, `_is_admin(commander)` | admin_login row by commander name; whether it lets in |
 | `_password_ok(login, name, password)` | an unknown name costs the same time |
 | `has_named()` | any admin_login row |
-| `_open(now, commander_id, key)` | new session |
+| `_open(login)`, `_close(key)` | add, remove a session; both take `WRITE_LOCK` |
+| `_opened_with(login, token)` | HMAC of password and authenticator key, keyed with the cookie: a change ends the session, and the db alone does not allow guessing the password |
 | `log_out(request)` | ends the session |
 | `address(request)` | IPv4, or the /64 of an IPv6 address; uvicorn has put the visitor's address there when `ADMIN_PROXY` is trusted |
 | `new_totp()`, `totp_uri(key, name)` | new key; its `otpauth://` address |
 | `_code_step(text, code)` | 30 s step of a right code (one step either way), None when wrong or not after the last used step |
 | `_totp_bytes(text)` | base32 key as bytes |
 | `_loopback(request)` | visitor is this machine |
-| `_forget_old(now)` | drops wrong logins and sessions past their time |
 
 
 ## deposits_cli

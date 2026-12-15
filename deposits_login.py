@@ -1,9 +1,9 @@
 """Login of the admin UI: password, authenticator code (TOTP, RFC 6238), sessions, guess limits.
 
 Main login: ADMIN_PASSWORD and ADMIN_TOTP in .env. Further admins: commanders with role admin,
-each with a password and authenticator key of their own (table admin_login), set up through a
-one-time link.
-Sessions and wrong logins are kept in memory: a restart logs everyone out.
+each with a password of their own and, when they want it, an authenticator key (table admin_login),
+set up through a one-time link.
+Sessions are in the db (table admin_session) and outlive a restart; wrong logins are in memory.
 ADMIN_PROXY names the https proxy whose X-Forwarded-For / X-Forwarded-Proto are believed; without
 it a request that came through a proxy is refused.
 """
@@ -55,9 +55,13 @@ FAILS_TOTAL = 100
 FAIL_WINDOW_S = 600
 
 # A login lasts this long.
-SESSION_S = 12 * 3600
+SESSION_S = 24 * 3600
 
 COOKIE = 'rs_admin'
+
+# Between password and code: this cookie, for so long.
+CODE_COOKIE = 'rs_admin_code'
+CODE_S = 300
 FORWARDED = ('x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'forwarded')
 
 logger = logging.getLogger('deposits_server')
@@ -67,15 +71,19 @@ _lock = threading.Lock()
 # (monotonic time, address) of wrong logins, oldest first; at most FAILS_TOTAL + FAILS_ALLOWED.
 _fails = collections.deque()
 
-# sha256 of the session token -> (start, commander id, authenticator key); start monotonic,
-# id None: main login.
-_sessions = {}
+# sha256 of CODE_COOKIE -> (start, monotonic; name; AdminSession.opened_with): right password, code
+# still to come.
+_pending = {}
 
 # Authenticator key -> 30 s step of its last accepted code: a code logs in once.
 _used_steps = {}
 
 # Reasons of proxy_error already in the log; each once per start.
 _told = set()
+
+
+class Refused(Exception):
+    """(message for the page, HTTP status)."""
 
 
 def _totp_bytes(text):
@@ -204,16 +212,6 @@ def _proxy_error(request):
     return ''
 
 
-def _forget_old(now):
-    """Drop wrong logins and sessions past their time; caller holds _lock."""
-    while _fails and now - _fails[0][0] > FAIL_WINDOW_S:
-        _fails.popleft()
-
-    for key, (start, _, _) in list(_sessions.items()):
-        if now - start > SESSION_S:
-            del _sessions[key]
-
-
 def _sha(text):
     return hashlib.sha256(text.encode('utf-8', 'surrogatepass'))
 
@@ -269,81 +267,157 @@ def _password_ok(login, name, password):
     return secrets.compare_digest(given, stored) and login is not None
 
 
-def _open(now, commander_id, key):
-    """New session, its token; caller holds _lock."""
+def _opened_with(login, token):
+    """What a login was opened with: an admin_login row, or None for the main login. Another
+    password or authenticator key ends it. Keyed with the cookie `token`, which the db does not
+    hold: the password cannot be guessed from it."""
+    password, key = (login.password, login.totp_key) if login else (PASSWORD, TOTP_KEY)
+
+    return hmac.new(token.encode(), f'{password}\n{key}'.encode(), hashlib.sha256).hexdigest()
+
+
+def _open(login):
+    """New session for an admin_login row, None: main login; its token. Takes WRITE_LOCK."""
+    AdminSession = deposits_orm.AdminSession
     token = secrets.token_urlsafe(32)
-    _sessions[_sha(token).digest()] = (now, commander_id, key)
+    now = _now()
+    statement = sa.delete(AdminSession).where(AdminSession.expires < now)
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        session.execute(statement)
+        session.add(AdminSession(token=_sha(token).hexdigest(),
+                                 opened_with=_opened_with(login, token),
+                                 commander_id=login.commander_id if login else None,
+                                 expires=now + datetime.timedelta(seconds=SESSION_S)))
+        session.commit()
 
     return token
 
 
-def log_in(request, name, password, code):
-    """(session token, '', 303) or (None, message for the login page, HTTP status). `name`:
-    commander with an admin login, '' for the main login.
+def _close(key):
+    """Remove the session with `token` `key`. Takes WRITE_LOCK."""
+    statement = sa.delete(deposits_orm.AdminSession).where(deposits_orm.AdminSession.token == key)
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        session.execute(statement)
+        session.commit()
+
+
+def _check_limit(request):
+    """Raises Refused 429 over the guess limits; caller holds _lock."""
+    now = time.monotonic()
+    while _fails and now - _fails[0][0] > FAIL_WINDOW_S:
+        _fails.popleft()
+
+    visitor = address(request)
+    wrong = sum(1 for _, who in _fails if who == visitor)
+
+    # The SSH tunnel stays open while strangers use up the limit for all addresses.
+    full = len(_fails) >= FAILS_TOTAL and not _loopback(request)
+    if wrong >= FAILS_ALLOWED or full:
+        raise Refused('Too many wrong logins: wait 10 minutes.', 429)
+
+
+def _count_wrong(request, what):
+    """One more wrong try, with its log lines; caller holds _lock."""
+    visitor = address(request)
+    _fails.append((time.monotonic(), visitor))
+    wrong = sum(1 for _, who in _fails if who == visitor)
+
+    logger.warning(f'admin: {what} from {visitor}, {wrong} in 10 min')
+    if wrong == FAILS_ALLOWED:
+        logger.warning(f'admin: logins from {visitor} refused for 10 min')
+    if len(_fails) == FAILS_TOTAL:
+        logger.warning(f'admin: {FAILS_TOTAL} wrong logins in 10 min, new logins refused')
+
+
+def _let_in(request, login):
+    who = f' {login.commander.name!r}' if login else ''
+    logger.info(f'admin{who}: login from {address(request)}')
+
+    return _open(login)
+
+
+def log_in(request, name, password):
+    """First page: (COOKIE, session token), or (CODE_COOKIE, token for enter_code) when this login
+    has an authenticator key. `name`: commander with an admin login, '' for the main login.
+    Raises Refused.
     Details: docs/code.md#deposits_login
     """
-    visitor = address(request)
-    now = time.monotonic()
     name = name.strip()
     login = _named(name) if name else None
 
-    # An unknown name is checked against a key nobody has.
-    key = (login.totp_key if login else new_totp()) if name else TOTP_KEY
-
     with _lock:
-        _forget_old(now)
-        wrong = sum(1 for _, who in _fails if who == visitor)
-
-        # The SSH tunnel stays open while strangers use up the limit for all addresses.
-        full = len(_fails) >= FAILS_TOTAL and not _loopback(request)
-        if wrong >= FAILS_ALLOWED or full:
-            return None, 'Too many wrong logins: wait 10 minutes.', 429
-
-        step = _code_step(key, code) if key else 0
+        _check_limit(request)
 
         # scrypt under _lock: several at once take 16 MB each.
-        if not _password_ok(login, name, password) or step is None:
-            _fails.append((now, visitor))
-            logger.warning(f'admin: wrong login from {visitor}, {wrong + 1} in 10 min')
-            if wrong + 1 == FAILS_ALLOWED:
-                logger.warning(f'admin: logins from {visitor} refused for 10 min')
-            if len(_fails) == FAILS_TOTAL:
-                logger.warning(f'admin: {FAILS_TOTAL} wrong logins in 10 min, new logins refused')
-            return None, 'Wrong password or code.' if key else 'Wrong password.', 401
+        if not _password_ok(login, name, password):
+            _count_wrong(request, 'wrong login')
+            raise Refused('Wrong name or password.' if name else 'Wrong password.', 401)
+
+    if not (login.totp_key if login else TOTP_KEY):
+        return COOKIE, _let_in(request, login)
+
+    token = secrets.token_urlsafe(32)
+    now = time.monotonic()
+    with _lock:
+        for old, (start, _, _) in list(_pending.items()):
+            if now - start > CODE_S:
+                del _pending[old]
+        _pending[_sha(token).digest()] = (now, name, _opened_with(login, token))
+
+    return CODE_COOKIE, token
+
+
+def enter_code(request, code):
+    """Second page: session token; None when the password is to be entered again (over CODE_S ago,
+    or changed since). Raises Refused."""
+    token = request.cookies.get(CODE_COOKIE, '')
+    pending = _sha(token).digest()
+
+    with _lock:
+        start, name, opened_with = _pending.get(pending, (0, '', ''))
+
+    login = _named(name) if name else None
+    late = time.monotonic() - start > CODE_S
+    if late or (name and login is None) or opened_with != _opened_with(login, token):
+        return None
+
+    key = login.totp_key if login else TOTP_KEY
+
+    with _lock:
+        _check_limit(request)
+        step = _code_step(key, code)
+        if step is None:
+            _count_wrong(request, 'right password, wrong code')
+            raise Refused('Wrong code, or used already: wait for the next one.', 401)
 
         _used_steps[key] = step
-        token = _open(now, login.commander_id if login else None, key)
+        _pending.pop(pending, None)
 
-    logger.info(f'admin{f" {name!r}" if name else ""}: login from {visitor}')
-
-    return token, '', 303
+    return _let_in(request, login)
 
 
 def logged_in(request):
     """Who sends the request: '' main login, a commander's name, None without a live session.
     Asks the db each time: disable (also by deposits_cli.py), delete, make user and a new link
     end a session at its next request. Enabled again before one: it lives on."""
-    key = _sha(request.cookies.get(COOKIE, '')).digest()
-
-    with _lock:
-        _forget_old(time.monotonic())
-        session = _sessions.get(key)
-        if session is None:
-            return None
-
-        _, commander_id, totp_key = session
-
-    if commander_id is None:
-        return ''
+    token = request.cookies.get(COOKIE, '')
+    key = _sha(token).hexdigest()
 
     with deposits_orm.SessionFactory() as db:
-        login = db.get(deposits_orm.AdminLogin, commander_id)
+        opened = db.get(deposits_orm.AdminSession, key)
+        if opened is None:
+            return None
 
-    if _live(login) and login.totp_key == totp_key:
-        return login.commander.name
+        login = None
+        if opened.commander_id is not None:
+            login = db.get(deposits_orm.AdminLogin, opened.commander_id)
 
-    with _lock:
-        _sessions.pop(key, None)
+    live = opened.commander_id is None or _live(login)
+    if live and opened.expires > _now() and opened.opened_with == _opened_with(login, token):
+        return login.commander.name if login else ''
+
+    _close(key)
 
     return None
 
@@ -375,7 +449,8 @@ def invited(session, token):
 
 def accept(request, token, password, repeat, code):
     """Set the password of an invited admin and log them in: (session token, ''), or (None, what
-    to correct). (None, '') when the link is not valid. The link is used up only by success."""
+    to correct). (None, '') when the link is not valid. The link is used up only by success.
+    `code` empty: their logins need no code."""
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         login = invited(session, token)
         if login is None:
@@ -387,10 +462,14 @@ def accept(request, token, password, repeat, code):
         if password != repeat:
             return None, 'The two passwords differ.'
 
+        if not code.strip():
+            login.totp_key = ''
+
         with _lock:
-            step = _code_step(login.totp_key, code)
+            step = _code_step(login.totp_key, code) if login.totp_key else 0
         if step is None:
-            return None, 'Wrong code: scan the QR code and type the 6 digits the app shows now.'
+            return None, ('Wrong code: scan the QR code and type the 6 digits the app shows now, '
+                          'or leave the code empty.')
 
         login.password = hash_password(password)
         login.invite = None
@@ -399,8 +478,8 @@ def accept(request, token, password, repeat, code):
 
     with _lock:
         _used_steps[login.totp_key] = step
-        opened = _open(time.monotonic(), login.commander_id, login.totp_key)
 
+    opened = _open(login)
     logger.info(f'admin {login.commander.name!r}: one-time link used from {address(request)}')
 
     return opened, ''
@@ -408,9 +487,5 @@ def accept(request, token, password, repeat, code):
 
 def log_out(request):
     """End the session of this request."""
-    key = _sha(request.cookies.get(COOKIE, '')).digest()
-
-    with _lock:
-        _sessions.pop(key, None)
-
+    _close(_sha(request.cookies.get(COOKIE, '')).hexdigest())
     logger.info(f'admin: logout from {address(request)}')

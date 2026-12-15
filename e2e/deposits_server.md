@@ -94,13 +94,16 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
     wrong logins not in the log, or one log line for each of a million guesses.
   - an address that is not the proxy believed when it sends the proxy's headers; a malformed header
     gives a 500 before the login; the admin not told in the log why a proxy is refused;
-  - a code from the future accepted, or an earlier one after a later one; a session that survives a
-    server restart.
+  - a code from the future accepted, or an earlier one after a later one; a login lost at a server
+    restart, or alive after another ADMIN_PASSWORD; the db holding a usable session token
+    or a fast hash of ADMIN_PASSWORD.
 - Own logins of further admins, by one-time link (check 31):
   - the link works twice, also two at once, after 24 h, or after a newer one was made; opening it
     (chat preview) uses it up; a guessed link tells more than "not valid";
-  - login possible before the link was used, without a code, with another admin's code or password,
-    or with the main password; the answer tells whether a name exists;
+  - login possible before the link was used, without the code by an admin who set one up, with another
+    admin's code or password, or with the main password; the answer tells whether a name exists;
+  - the code page works without the password first, late, or after the admin was disabled; a login
+    without a code set up is asked for one; the main login is not;
   - an admin who is disabled (page or command line), deleted or made user stays logged in; an old session lives again after a new link was used;
   - an invited admin makes links, changes roles, disables or deletes another admin, or pushes the
     good backups out with 14 new ones;

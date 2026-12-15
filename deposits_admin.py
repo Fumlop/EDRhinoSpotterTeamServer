@@ -150,7 +150,9 @@ p { margin: 0; }
 .login { max-width: 360px; margin: 12vh auto; padding: 24px; }
 .login.wide { max-width: 520px; margin-top: 4vh; display: block; }
 .login.wide > * { margin-bottom: 16px; } .qr svg { display: block; max-width: 100%; }
-.login form { display: flex; flex-direction: column; gap: 8px; }
+.more summary { cursor: pointer; color: var(--accent); padding: 8px 0; }
+.more > * { margin-bottom: 12px; } .more input { width: 100%; }
+.login > p { margin-top: 12px; } .login form { display: flex; flex-direction: column; gap: 8px; }
 .side .out { margin-top: auto; }
 """
 
@@ -272,7 +274,7 @@ async def guard(request, call_next):
 
     # Not request.url.path: that one is parsed from the Host header, too.
     path = request.scope['path']
-    is_open = path == '/login' or path.startswith('/invite/')
+    is_open = path in ('/login', '/login/code') or path.startswith('/invite/')
     who = None
 
     if not refused and not is_open:
@@ -400,7 +402,7 @@ def _login_state(login, now):
         return 'no admin login yet'
 
     if login.password is not None:
-        return 'admin login set up'
+        return f'admin login set up, {"password and code" if login.totp_key else "password only"}'
 
     if login.invite_until < now:
         return 'one-time link too old, not used'
@@ -504,30 +506,45 @@ def _login_page(message='', status=200):
     if named:
         name = ('<label for="name">Commander name</label>'
                 '<input id="name" name="name" autocomplete="username" autofocus>'
-                '<p class="dim">Empty: main login with ADMIN_PASSWORD from .env.</p>')
+                '<p class="dim">Main admin: leave this empty.</p>')
 
-    code = ''
-    if deposits_login.TOTP_KEY or named:
-        code = ('<label for="code">Code from the authenticator app</label>'
-                '<input id="code" name="code" inputmode="numeric" maxlength="7" '
-                f'autocomplete="one-time-code"{" required" if deposits_login.TOTP_KEY else ""}>'
-                '<p class="dim">Each code works once: after a login wait for the next one.</p>')
+    whose = '' if named else '<p class="dim">ADMIN_PASSWORD in .env on the server.</p>'
 
-    hint = '' if named else '<p class="dim">ADMIN_PASSWORD in .env on the server.</p>'
-
-    return _html('Log in', (
-        f'<main class="panel login"><h1>Log in</h1><p class="bad">{_e(message)}</p>'
+    return _html('Admin login', (
+        f'<main class="panel login"><h1>Admin login</h1>'
+        f'<p><b>Players need no login.</b> They only enter their access key in EDMC, in the '
+        f'RhinoSpotter settings.</p><p class="bad">{_e(message)}</p>'
         f'<form method="post" action="/login">{name}<label for="password">Password</label>'
         f'<input id="password" name="password" type="password" '
-        f'autocomplete="current-password" required{"" if named else " autofocus"}>{code}'
-        f'<button class="primary">Log in</button></form>{hint}</main>'), status)
+        f'autocomplete="current-password" required{"" if named else " autofocus"}>{whose}'
+        f'<button class="primary">Log in</button></form>'
+        f'<p class="dim">You stay logged in for {deposits_login.SESSION_S // 3600} hours on this '
+        f'device. New admin: ask the main admin for a login link.</p></main>'), status)
+
+
+def _code_page(message='', status=200):
+    """Second page, after the right password of a login with an authenticator key."""
+    return _html('Code', (
+        f'<main class="panel login"><h1>Code</h1>'
+        f'<p>The 6 digits your authenticator app shows now.</p><p class="bad">{_e(message)}</p>'
+        f'<form method="post" action="/login/code">'
+        f'<input name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code" '
+        f'aria-label="Code" required autofocus><button class="primary">Log in</button></form>'
+        f'<p class="dim"><a href="/login">Back</a></p></main>'), status)
+
+
+def _with_cookie(request, response, name, token, seconds):
+    response.set_cookie(name, token, max_age=seconds, httponly=True, samesite='strict',
+                        secure=request.url.scheme == 'https')
+
+    return response
 
 
 def _logged_in(request, token):
     """To the control room, with the session cookie."""
-    response = _back()
-    response.set_cookie(deposits_login.COOKIE, token, max_age=deposits_login.SESSION_S,
-                        httponly=True, samesite='strict', secure=request.url.scheme == 'https')
+    response = _with_cookie(request, _back(), deposits_login.COOKIE, token,
+                            deposits_login.SESSION_S)
+    response.delete_cookie(deposits_login.CODE_COOKIE)
 
     return response
 
@@ -539,16 +556,38 @@ def login_page():
 
 @app.post('/login')
 def login(request: fastapi.Request, name: str = fastapi.Form(''),
-          password: str = fastapi.Form(''), code: str = fastapi.Form('')):
-    token, message, status = deposits_login.log_in(request, name, password, code)
-    if token is None:
-        return _login_page(message, status)
+          password: str = fastapi.Form('')):
+    try:
+        cookie, token = deposits_login.log_in(request, name, password)
+    except deposits_login.Refused as exc:
+        return _login_page(*exc.args)
+
+    if cookie == deposits_login.CODE_COOKIE:
+        return _with_cookie(request, _code_page(), cookie, token, deposits_login.CODE_S)
 
     return _logged_in(request, token)
 
 
+@app.post('/login/code')
+def login_code(request: fastapi.Request, code: str = fastapi.Form('')):
+    try:
+        token = deposits_login.enter_code(request, code)
+    except deposits_login.Refused as exc:
+        return _code_page(*exc.args)
+
+    if token is None:
+        return _login_page('Please enter the password again.', 401)
+
+    return _logged_in(request, token)
+
+
+@app.get('/login/code')
+def code_page_again():
+    return _back('/login')
+
+
 def _invite_page(token, message='', status=200):
-    """Page behind a one-time link: QR code, then password and code. 404 when not valid."""
+    """Page behind a one-time link: password, and folded the QR code. 404 when not valid."""
     # Here, so that without the package only this page fails, not the upload server.
     import segno
 
@@ -567,24 +606,27 @@ def _invite_page(token, message='', status=200):
 
     return _html('Admin login', f"""
 <main class="panel login wide"><h1>Admin login for {_e(name)}</h1>
-<p>1. Scan this with an authenticator app (Google Authenticator, Aegis, ...). On the phone itself:
-<a href="{_e(uri)}">open it in the app</a>. Or type the key in:
-<code class="clip">{_e(login.totp_key)}</code></p>
-<div class="qr">{picture}</div>
-<p>2. Choose a password, {deposits_login.MIN_PASSWORD} characters or more, and type the code the app
-shows now.</p><p class="bad">{_e(message)}</p>
+<p>Choose a password, {deposits_login.MIN_PASSWORD} characters or more. From then on you log in with
+your commander name and this password.</p><p class="bad">{_e(message)}</p>
 <form method="post" action="/invite/{urllib.parse.quote(token)}">
 <input name="name" value="{_e(name)}" autocomplete="username" readonly aria-label="Commander name">
 <label for="password">New password</label><input id="password" name="password" type="password"
 minlength="{deposits_login.MIN_PASSWORD}" maxlength="{deposits_login.MAX_PASSWORD}"
-autocomplete="new-password" required>
+autocomplete="new-password" required autofocus>
 <label for="repeat">The same again</label><input id="repeat" name="repeat" type="password"
 autocomplete="new-password" required>
-<label for="code">Code from the app</label><input id="code" name="code" inputmode="numeric"
-maxlength="7" autocomplete="one-time-code" required>
+<details class="more"{" open" if message else ""}><summary>Optional: also ask for a code from my
+phone</summary>
+<p>Safer: a stolen password alone is then not enough. Scan this with an authenticator app (Google
+Authenticator, Aegis, ...). On the phone itself: <a href="{_e(uri)}">open it in the app</a>. Or type
+the key in: <code class="clip">{_e(login.totp_key)}</code></p>
+<div class="qr">{picture}</div>
+<label for="code">Code the app shows now; empty: no code at your logins</label>
+<input id="code" name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code">
+</details>
 <button class="primary">Save and log in</button></form>
-<p class="dim">The link works once, until {_when(login.invite_until)}. Do not pass it or the QR
-code on.</p></main>""", status)
+<p class="dim">The link works once, until {_when(login.invite_until)}. Do not pass it on.</p>
+</main>""", status)
 
 
 @app.get('/invite/{token}')

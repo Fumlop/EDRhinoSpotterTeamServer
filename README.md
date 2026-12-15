@@ -72,14 +72,16 @@ Undo: restore a backup.
 - 10 wrong logins lock that address for 10 minutes; 100 from all addresses together stop new
   logins for 10 minutes, except on the server machine itself (SSH tunnel). Whoever is logged in
   stays in. Logins and wrong logins are in the server log with their address.
-- A login ends after 12 hours, with *Log out*, and when the server restarts.
+- A login lasts 24 hours on that device, also over a server restart. It ends earlier with *Log out*
+  and when `ADMIN_PASSWORD` or `ADMIN_TOTP` changes.
 - **Authenticator code** (recommended): `python deposits_cli.py totp` prints a key. Put it into
   `.env` as `ADMIN_TOTP` and into an authenticator app on your phone, then restart the server.
   Lost the phone: make a new key the same way.
 - **Further admins**: *Make admin* on a commander's card, then *Login link*. Send them the link
-  privately: it works once, for 24 hours. Behind it they choose a password and scan a QR code of
-  their own; from then on they log in with commander name, password and code. Make the link at the
-  address they will use, not through the SSH tunnel.
+  privately: it works once, for 24 hours. Behind it they choose a password of their own; a code from an
+  authenticator app is optional for them. From then on they log in with commander name and password,
+  and the code if they set one up. Without it a stolen password is enough to get in. Make the link at
+  the address they will use, not through the SSH tunnel.
   They can do everything, deleting deposits and commanders included, except make links or backups,
   change roles, and disable or delete admins: only the main login (`ADMIN_PASSWORD`) can. The server log names who changed what. *Disable*, *Make user*,
   *Delete* or a new link end their login at once; a new link is also the way back after a lost phone.
@@ -403,9 +405,16 @@ CREATE TABLE commander (
 CREATE TABLE admin_login (                        -- admin page login of a commander with role admin
     commander_id INTEGER PRIMARY KEY REFERENCES commander (id) ON DELETE CASCADE,
     password     VARCHAR(200),                   -- scrypt salt:hash; NULL: link not used yet
-    totp_key     VARCHAR(64) NOT NULL,           -- base32
+    totp_key     VARCHAR(64) NOT NULL,           -- base32; '': no code asked
     invite       VARCHAR(64) UNIQUE,             -- sha256 of the one-time link
     invite_until DATETIME
+);
+
+CREATE TABLE admin_session (                      -- one login of the admin page, 24 h
+    token        VARCHAR(64) PRIMARY KEY,        -- sha256 of the cookie
+    commander_id INTEGER REFERENCES commander (id) ON DELETE CASCADE,   -- NULL: main login
+    opened_with  VARCHAR(64) NOT NULL,           -- HMAC; password or key changed since: ended
+    expires      DATETIME NOT NULL
 );
 
 CREATE TABLE deposit (
