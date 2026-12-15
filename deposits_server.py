@@ -56,6 +56,24 @@ def _backups():
             time.sleep(3600)
 
 
+# A Depleted mark this old is taken off: active again for everyone. As the plugin's
+# rs_core/yields.RETURN_DAYS.
+RETURN_DAYS = 40
+
+
+def _returns():
+    """lift_old_marks() at start and every hour."""
+    while True:
+        try:
+            count = lift_old_marks(_utc(datetime.datetime.now(datetime.timezone.utc)))
+            if count:
+                logger.info(f'{count} deposits depleted {RETURN_DAYS} d ago or more: active again')
+        except Exception:
+            logger.exception('old Depleted marks not taken off')
+
+        time.sleep(3600)
+
+
 UPDATE_CHECK_DAYS = deposits_config.get('UPDATE_CHECK_DAYS', 1)
 
 
@@ -90,6 +108,7 @@ async def _lifespan(_app):
         pid.write(str(os.getpid()))
 
     threading.Thread(target=_backups, name='backup', daemon=True).start()
+    threading.Thread(target=_returns, name='returns', daemon=True).start()
     threading.Thread(target=_update_check, name='update-check', daemon=True).start()
     deposits_admin.start()
 
@@ -406,7 +425,7 @@ def store(session, commander, fields, now):
     planet_radius. Anyone: amount, a depleted mark (depleted_by = the sender), a missing
     planet_radius, system address or journal body id (deposits_util.get_system, get_body).
     depleted is cleared only by `mined_again_at` newer than the mark; a depleted mark not newer
-    than `mined_again_time` is ignored.
+    than `mined_again_time`, or RETURN_DAYS old, is ignored.
     Details: docs/code.md#deposits_server
     """
     system = deposits_util.get_system(session, fields['system'], fields['system_address'])
@@ -491,6 +510,38 @@ def store(session, commander, fields, now):
     return 'new' if created else 'changed'
 
 
+def _clear_depleted(deposit):
+    """Active, without the mark's time and name; amount 'Depleted' becomes unread."""
+    deposit.depleted = False
+    deposit.depleted_time = None
+    deposit.depleted_by = None
+
+    if deposit.amount is not None and deposit.amount.name == 'Depleted':
+        deposit.amount = None
+
+
+def lift_old_marks(now):
+    """Take off every Depleted mark RETURN_DAYS d old or more (without a time: marked_time
+    counts). Each gets a new rev: the team downloads it. Returns the count. Takes WRITE_LOCK."""
+    Deposit = deposits_orm.Deposit
+    since = sqlalchemy.func.coalesce(Deposit.depleted_time, Deposit.marked_time)
+    statement = (sqlalchemy.select(Deposit)
+                 .where(Deposit.depleted, Deposit.deleted_time.is_(None),
+                        since <= now - datetime.timedelta(days=RETURN_DAYS))
+                 .order_by(Deposit.id))
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        pending = deposits_util.lookup(session, deposits_orm.ImportState, 'pending')
+        rows = session.scalars(statement).all()
+        for rev, deposit in enumerate(rows, deposits_util.next_rev(session)):
+            _clear_depleted(deposit)
+            deposit.rev = rev
+            deposit.import_state = pending
+        session.commit()
+
+    return len(rows)
+
+
 def _apply_depleted(deposit, commander, fields, now, created):
     """Set or clear the Depleted mark from one upload (rules: store())."""
     again = fields['mined_again_at']
@@ -499,17 +550,16 @@ def _apply_depleted(deposit, commander, fields, now, created):
     mined_after_mark = bool(again) and (deposit.depleted_time is None
                                         or again > deposit.depleted_time)
     mark_after_mined = deposit.mined_again_time is None or marked_at > deposit.mined_again_time
+    old_mark = fields['depleted'] and marked_at <= now - datetime.timedelta(days=RETURN_DAYS)
 
     # Mined after the Depleted mark (plugin: a ton REGEN_DAYS+ after it):
     # active again, from anyone.
     if not fields['depleted'] and deposit.depleted and mined_after_mark:
-        deposit.depleted = False
-        deposit.depleted_time = None
+        _clear_depleted(deposit)
         deposit.mined_again_time = again
-        deposit.depleted_by = None
 
-        if deposit.amount is not None and deposit.amount.name == 'Depleted':
-            deposit.amount = None
+    elif old_mark and not deposit.depleted:
+        _clear_depleted(deposit)
 
     elif fields['depleted'] and not deposit.depleted and mark_after_mined:
         deposit.depleted = True

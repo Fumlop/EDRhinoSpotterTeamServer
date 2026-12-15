@@ -508,7 +508,7 @@ def admin_invite_checks(first_env, admin_port):
     plain_in, dee2 = enter("E2E Dee", word_d, "")
     wrong_d = enter("E2E Dee", word, "")[0].status_code
     main_no_code = enter("", password, "")[0]
-    card = visit("/", main).text
+    card = visit("/commanders", main).text
     check("31 set up without a code: in with name and password alone, no code page; the main login is still asked for its code",
           visit("/", dee).status_code == 200 and plain_in.status_code == 303 and visit("/", dee2).status_code == 200
           and wrong_d == 401 and main_no_code.status_code == 401 and 'name="code"' in main_no_code.text
@@ -544,7 +544,14 @@ def admin_invite_checks(first_env, admin_port):
     check("31 unknown name answered as fast as a known one (median of 7, within 40 %)", 0.6 < unknown / known < 1.67,
           f"known {known * 1000:.0f} ms, unknown {unknown * 1000:.0f} ms")
 
-    home = visit("/", ada).text
+    shown = {what: {html.unescape(n) for n in re.findall(r'<div class="head"><b>([^<]*)</b>', visit("/commanders" + what, main).text)}
+             for what in ("", "?role=admin", "?role=user", "?role=%3Cb%3E")}
+    roles = dict(db("SELECT c.name, r.name FROM commander c JOIN role r ON r.id = c.role_id WHERE c.deleted_time IS NULL"))
+    by_role = {r: {n for n, role in roles.items() if role == r} for r in ("admin", "user")}
+    check("31 filter: all, admins, users; an unknown role shows all",
+          shown[""] == set(roles) == shown["?role=%3Cb%3E"] and shown["?role=admin"] == by_role["admin"]
+          and shown["?role=user"] == by_role["user"] and by_role["admin"] and by_role["user"], f"{shown}")
+    home = visit("/commanders", ada).text
     folder = os.path.join(os.path.dirname(first_env["DEPOSITS_DB"]), "backups")
     copies = sorted(os.listdir(folder))
     denied = [visit(f"/commanders/{cid('E2E Bea')}/{what}", ada, data).status_code for what, data in
@@ -683,6 +690,86 @@ def set_bookmark(bookmark_id, **fields):
 
 def server_log():
     return log_text("server.log")
+
+
+def day(text):
+    """A 2026-12 date of these checks moved by the days since 2026-12-15: a Depleted mark of 40 d is taken off."""
+    moment = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    moved = moment + (datetime.date.today() - datetime.date(2026, 12, 15))
+    return moved.isoformat().replace("+00:00", "Z")
+
+
+def return_checks(first_env):
+    """32. Depleted marks 40 d old, on a db of their own."""
+    env = {**first_env, "DEPOSITS_DB": os.path.join(OUT, "returns", "ed_deposits.db")}
+    env.pop("ADMIN_PASSWORD", None)
+    os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def ago(days):
+        return (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def db(sql, *values):
+        with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+            return conn.execute(sql, values).fetchall()
+
+    proc, base = start_server(EXAMPLE, env, "returns.log")     # makes the db
+    keys = {name: re.search(r"[0-9a-f]{64}", cli("add", name, env=env)[1])[0] for name in ("Ada", "Bea")}
+
+    def send(name, *entries, after=None):
+        more = {} if after is None else {"after": after, "features": ["deleted"]}
+        return requests.post(base + "/submit", json={"access_key": keys[name], "deposits": list(entries), **more},
+                             timeout=10).json()
+
+    def team(after=0):
+        return {d["body"]: d for d in send("Ada", after=after)["deposits"]}
+
+    def spot(n, days=None, **over):
+        mark = {} if days is None else {"depleted": True, "depleted_at": ago(days), "amount": "Depleted"}
+        return entry(f"E2E R{n}", float(n), 5.0, **{"marked_at": ago(60), **mark, **over})
+
+    send("Ada", spot(1), spot(2, 41), spot(3), spot(4), spot(5), spot(6))
+    send("Bea", spot(1, 39.9), spot(3, 10), spot(4, 10), spot(5, 10))
+    got = team()
+    check("32 mark 39.9 d old: depleted, by Bea; 41 d old: stored active, amount not 'Depleted'",
+          got["E2E R1"]["depleted"] and got["E2E R1"]["depleted_by"] == "Bea"
+          and not got["E2E R2"]["depleted"] and got["E2E R2"]["depleted_at"] is None and got["E2E R2"]["amount"] is None,
+          f"{got['E2E R1']['depleted_at']}, {got['E2E R2']}")
+
+    stop_server(proc)                                          # R3-R5: 40 d pass
+    old = (now - datetime.timedelta(days=40, hours=1)).strftime("%Y-%m-%d %H:%M:%S.000000")
+    where = "WHERE body_id = (SELECT id FROM body WHERE name = ?)"
+    db(f"UPDATE deposit SET depleted_time = ? {where}", old, "E2E R3")
+    db(f"UPDATE deposit SET depleted_time = NULL {where}", "E2E R4")
+    db(f"UPDATE deposit SET depleted_time = ?, deleted_time = ? {where}", old, old, "E2E R5")
+    top = db("SELECT max(rev) FROM deposit")[0][0]
+    before = db(f"SELECT * FROM deposit {where}", "E2E R5")
+    proc, base = start_server(EXAMPLE, env, "returns.log")
+    wait_for(lambda: "2 deposits depleted 40 d ago or more: active again" in log_text("returns.log"), 10)
+    got = team(after=top)
+    check("32 server start after 40 d: R3 and R4 (no time: its marked_at) active, downloaded by the team with a rev each; R1 not",
+          set(got) == {"E2E R3", "E2E R4"} and len({d["rev"] for d in got.values()}) == 2
+          and all((d["depleted"], d["depleted_at"], d["depleted_by"], d["mined_again_at"], d["amount"])
+                  == (False, None, None, None, None) for d in got.values()) and team()["E2E R1"]["depleted"], f"{got}")
+    check("32 a deleted one is left alone", db(f"SELECT * FROM deposit {where}", "E2E R5") == before)
+
+    top = db("SELECT max(rev) FROM deposit")[0][0]
+    answers = [send("Bea", spot(3, 40.05)), send("Bea", spot(3, None)), send("Ada", spot(3, 45))]
+    states = [(a.get("new"), a.get("changed")) for a in answers]
+    amount = db(f"SELECT amount_id FROM deposit {where}", "E2E R3")[0][0]
+    check("32 the old mark sent again, by two commanders: stays active",
+          not team()["E2E R3"]["depleted"] and all(new == 0 for new, _ in states), f"{states}, amount {amount}")
+    send("Bea", spot(3, 0.01))
+    new = team()["E2E R3"]
+    check("32 a new mark after that: depleted again, by Bea", new["depleted"] and new["depleted_by"] == "Bea", f"{new}")
+
+    top = db("SELECT max(rev) FROM deposit")[0][0]
+    stop_server(proc)
+    proc, base = start_server(EXAMPLE, env, "returns.log")
+    time.sleep(1.5)
+    check("32 next start: nothing to take off, no new rev", db("SELECT max(rev) FROM deposit")[0][0] == top
+          and "Traceback" not in log_text("returns.log"))
+    stop_server(proc)
 
 
 def entry(body, lat, lon, **over):
@@ -878,13 +965,15 @@ def main():
     check("5 /health 200 without a key", r.status_code == 200 and r.json() == {"status": "ok"}, r.text[:100])
 
     # 6. Alice uploads the live bookmark copy through the plugin.
-    marks = rs_api.bookmarks()
+    # Plugin 8.2.2: a teammate's bookmark only when mined again or marked depleted by this commander.
+    marks = [b for b in rs_api.bookmarks()
+             if not b["team"] or b["mined_again_at"] or (b["depleted"] and not b["depleted_by"])]
     before = len(rows(db))
     status = plugin_upload(url, keys["Alice"])
     table = [r for r in rows(db) if r["spotter"] != "Jack Sparrow"]
     check("6 Alice: plugin status", status.startswith(f"{len(marks)} bookmarks uploaded"), status)
     unmatched = [m["id"] for m in marks if not row_of(m, table)]
-    check("6 every bookmark has a row on its body + material within 100 m", not unmatched,
+    check("6 every uploaded bookmark has a row on its body + material within 100 m", not unmatched,
           f"{len(marks)} bookmarks, {len(table)} rows, unmatched ids {unmatched[:10]}")
     close = [(a["id"], b["id"]) for i, a in enumerate(table) for b in table[i + 1:]
              if a["body"] == b["body"] and a["material"] == b["material"]
@@ -941,7 +1030,7 @@ def main():
     new_rigs = 6 if (y["rigs"] or 0) != 6 else 2
     new_density = "Low" if y["density"] != "Low" else "High"
     moved_lat = y["latitude"] + math.degrees(50.0 / y["planet_radius"])
-    set_bookmark(x["id"], depleted_at="2026-12-13T10:00:00Z")
+    set_bookmark(x["id"], depleted_at=day("2026-12-13T10:00:00Z"))
     set_bookmark(y["id"], rigs=new_rigs, density=new_density, latitude=moved_lat)
     status = plugin_upload(url, keys["Bob"], fresh=False)
     now = {r["id"]: r for r in rows(db)}
@@ -1203,7 +1292,7 @@ def main():
           and len(rs_api.bookmarks()) == len(erin) and stored_rev() <= top,
           f"{len(rs_api.bookmarks())} local, rev {stored_rev()}")
     target = next(b for b in erin if b["commander"] == "Alice" and not b["depleted"] and b["planet_radius"])
-    set_bookmark(target["id"], amount="Depleted", depleted_at="2026-12-13T11:00:00+00:00")
+    set_bookmark(target["id"], amount="Depleted", depleted_at=day("2026-12-13T11:00:00Z").replace("Z", "+00:00"))
     status = plugin_upload(url, keys["Erin"], fresh=False)
     stored = next(r for r in rows(db) if r["body"] == target["body"] and r["lat"] == target["latitude"]
                   and r["lon"] == target["longitude"])
@@ -1457,21 +1546,21 @@ def main():
         conn.close()
         return got
 
-    spot = dict(depleted=True, depleted_at="2026-12-01T10:00:00Z")
+    spot = dict(depleted=True, depleted_at=day("2026-12-01T10:00:00Z"))
     gina(entry("E2E Again", 5.0, 9.0, **spot))
     top = gina().json()["rev"]
-    r1 = frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at="2026-12-05T10:00:00Z"))
+    r1 = frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at=day("2026-12-05T10:00:00Z")))
     s1 = again_state()
     page = [d for d in gina(after=top).json().get("deposits", []) if d["body"] == "E2E Again"]
     check("23 another commander's mined_again_at after the mark: active again, sent in the download",
           r1.json().get("changed") == 1 and s1 and not s1[0][0] and s1[0][2]
-          and page and page[0]["depleted"] is False and page[0]["mined_again_at"] == "2026-12-05T10:00:00Z",
+          and page and page[0]["depleted"] is False and page[0]["mined_again_at"] == day("2026-12-05T10:00:00Z"),
           f"{r1.text[:60]} {s1} {page[:1]}")
     gina(entry("E2E Again", 5.0, 9.0, **spot))
     check("23 the old Depleted mark sent again (12-01, before 12-05): stays active", not again_state()[0][0], str(again_state()))
-    gina(entry("E2E Again", 5.0, 9.0, depleted=True, depleted_at="2026-12-10T10:00:00Z"))
+    gina(entry("E2E Again", 5.0, 9.0, depleted=True, depleted_at=day("2026-12-10T10:00:00Z")))
     frank(entry("E2E Again", 5.0, 9.0, depleted=False))
-    frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at="2026-12-08T10:00:00Z"))
+    frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at=day("2026-12-08T10:00:00Z")))
     check("23 new mark 12-10; depleted false without mined_again_at, or with 12-08: stays depleted",
           bool(again_state()[0][0]), str(again_state()))
 
@@ -1768,8 +1857,16 @@ def main():
     page_ann, key_ann = add_cmdr("Ann<b>")
     _, key_bob = add_cmdr("Bob")
     dup, key_dup = add_cmdr("Bob")
-    home = requests.get(admin + "/", auth=auth, timeout=5)
-    check("26 add: page shows the 64-hex key once, the home page only its first 4; name HTML escaped; duplicate refused without 500",
+    start = requests.get(admin + "/", auth=auth, timeout=5).text
+    counted = re.search(r'<a class="big" href="/commanders">(\d+)</a>\s*<span class="dim">active · (\d+) disabled', start)
+    with sqlite3.connect(first_db) as conn:
+        active, disabled = conn.execute("SELECT sum(active), sum(NOT active) FROM commander WHERE deleted_time IS NULL").fetchone()
+    home = requests.get(admin + "/commanders", auth=auth, timeout=5)
+    check("26 commanders on a page of their own: the control room has their number and the link, no cards",
+          counted and counted.groups() == (str(active), str(disabled)) and active >= 3
+          and "Ann&lt;b&gt;" not in start and 'action="/commanders"' not in start and 'action="/commanders"' in home.text,
+          f"{counted and counted.groups()}, db {active} active, {disabled} disabled")
+    check("26 add: page shows the 64-hex key once, the commanders page only its first 4; name HTML escaped; duplicate refused without 500",
           key_ann and key_bob and key_ann not in home.text and key_ann[:4] in home.text and "Ann&lt;b&gt;" in home.text
           and "Ann<b>" not in home.text and dup.status_code == 200 and "exists already" in dup.text and key_dup is None,
           f"dup {dup.status_code}")
@@ -1872,7 +1969,7 @@ def main():
                                  " AND d.deleted_time IS NULL").fetchall()
     check("26 live deposit wins over a nearer deleted one: the upload changes the live row",
           near_live.get("new") == 1 and near_upd.get("changed") == 1 and live_rigs == [(7,)], f"{near_live} {near_upd} {live_rigs}")
-    pages = requests.get(admin + "/", auth=auth, timeout=5).text + requests.get(admin + "/deposits", auth=auth, timeout=5).text
+    pages = requests.get(admin + "/", auth=auth, timeout=5).text + requests.get(admin + "/commanders", auth=auth, timeout=5).text + requests.get(admin + "/deposits", auth=auth, timeout=5).text
     check("26 admin pages never show the admin password", password not in pages)
     with sqlite3.connect(first_db) as conn:
         victims = [r[0] for r in conn.execute("SELECT id FROM deposit WHERE deleted_time IS NULL")]
@@ -1948,13 +2045,13 @@ def main():
         rigs_t1 = conn.execute("SELECT d.rigs FROM deposit d JOIN body b ON b.id = d.body_id WHERE b.name = 'E2E T1'").fetchone()
     check("27 rigs, note, density edited on a team bookmark: not uploaded (team checksum: marks only), server rigs 3",
           "Uploading" not in tail and rigs_t1 == (3,), f"{rigs_t1}, {tail[-120:]!r}")
-    set_bookmark(t1["id"], depleted_at="2026-12-13T12:00:00+00:00")
+    set_bookmark(t1["id"], depleted_at=day("2026-12-13T12:00:00+00:00").replace("Z", "+00:00"))
     status, tail = dan_round()
     check("27 Dan marks the team bookmark T1 depleted: uploaded, server depleted_by Dan",
           "Uploading 1 bookmarks" in tail and server_row("E2E T1")[2] and server_row("E2E T1")[3] == "Dan",
           f"{status!r}, {server_row('E2E T1')}")
     requests.post(url26, json={"access_key": key_cara, "deposits": [
-        entry("E2E T2", 31.0, 41.0, terrain="flat", depleted=True, depleted_at="2026-12-13T12:30:00Z")]}, timeout=10)
+        entry("E2E T2", 31.0, 41.0, terrain="flat", depleted=True, depleted_at=day("2026-12-13T12:30:00Z"))]}, timeout=10)
     dan_round()
     t2 = dan("E2E T2")
     check("27 Cara marks T2 depleted: Dan's copy depleted, depleted_by Cara",
@@ -2054,6 +2151,7 @@ def main():
 
     admin_public_checks(first_env, admin_port, admin_closed_with)
     admin_invite_checks(first_env, admin_port)
+    return_checks(first_env)
 
     # 20. Fuzz: 110 requests with mutated entries (Frank's key), 100 junk bodies before the key check.
     rng = random.Random(20261213)

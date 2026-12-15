@@ -61,6 +61,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_store_entries(...)` | `clean_entry` + `store` for each entry; returns the number of fresh new ones |
 | `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on) |
 | `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
+| `lift_old_marks(now)`, `_returns()` | at start and every hour: Depleted marks of `RETURN_DAYS` (40 d, as the plugin's `yields.RETURN_DAYS`) or more taken off, each with a new `rev`; takes `WRITE_LOCK` |
+| `_clear_depleted(deposit)` | active, without time and name of the mark; amount `Depleted` becomes empty |
 | `_apply_depleted(...)` | set or clear the Depleted mark from one upload |
 | `_state(deposit)` | the values whose change raises `rev` (system address and journal body id included) |
 | `_address(deposit)` | the deposit's system address, or None |
@@ -125,7 +127,9 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `make_invite(id)` | POST /commanders/{id}/invite: new one-time link, shown once; main login only |
 | `_main_login()`, `_may_change(commander)` | 403 unless the main login sends the request; the second only for commanders with role admin |
 | `_log(message)` | INFO line of a change with the invited admin's name |
-| `home()` | GET /: status cards, commanders, backups |
+| `home()` | GET /: status cards, backups |
+| `commanders_page(role)` | GET /commanders: add form, one card per commander; `?role=admin` or `user` |
+| `_role_filter(commanders, role)` | links All / Admins / Users |
 | `find(q, commander)` | GET /deposits: search, grouped by system |
 | `add_commander(name, trial)` | POST /commanders: add, show the key once |
 | `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
@@ -136,7 +140,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `delete_all(id, confirm)` | POST /commanders/{id}/delete-deposits: every deposit that commander spotted |
 | `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
-| `_home_counts(session)` | numbers for the control room |
+| `_home_counts(session)` | deposit numbers for the control room |
+| `_crew(session)` | commanders, number of deleted ones, deposits spotted by each |
 | `_commander_card(c, spotted, now, login)` | one commander card; buttons only for what this admin may do |
 | `_login_state(login, now)` | admin login line on that card |
 | `_invite_page(token, message, status)` | password form, folded the QR code and key; 404 page when the link is not valid |

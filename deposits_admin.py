@@ -150,6 +150,10 @@ p { margin: 0; }
 .login { max-width: 360px; margin: 12vh auto; padding: 24px; }
 .login.wide { max-width: 520px; margin-top: 4vh; display: block; }
 .login.wide > * { margin-bottom: 16px; } .qr svg { display: block; max-width: 100%; }
+.filter { display: flex; gap: 8px; margin: 0 0 16px; }
+.filter a { padding: 6px 12px; border: 1px solid var(--edge); color: var(--soft);
+  text-decoration: none; }
+.filter a.on { background: var(--accent); border-color: var(--accent); color: #14181d; }
 .more summary { cursor: pointer; color: var(--accent); padding: 8px 0; }
 .more > * { margin-bottom: 12px; } .more input { width: 100%; }
 .login > p { margin-top: 12px; } .login form { display: flex; flex-direction: column; gap: 8px; }
@@ -161,7 +165,7 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
         'aria-hidden="true"><path d="M12 2l8 5v10l-8 5-8-5V7z"/>'
         '<path d="M12 2v20M4 7l16 10M20 7L4 17"/></svg>')
 
-NAV = (('/', 'Control room'), ('/#commanders', 'Commanders'), ('/deposits', 'Deposits'),
+NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/deposits', 'Deposits'),
        ('/#backups', 'Backups'))
 
 
@@ -411,7 +415,7 @@ def _login_state(login, now):
 
 
 def _commander_card(c, spotted, now, login=None):
-    """One commander card on the control room: badge, key start, role, actions."""
+    """One commander card on the commanders page: badge, key start, role, actions."""
     on = c.active
     trial = deposits_util.on_trial(c, now)
 
@@ -469,10 +473,8 @@ def _commander_card(c, spotted, now, login=None):
 
 
 def _home_counts(session):
-    """(live, deleted, newest upload time, {commander id: live deposits spotted}, commanders
-    not deleted, deleted commanders) for the control room."""
+    """(live deposits, deleted ones, newest upload time) for the control room."""
     Deposit = deposits_orm.Deposit
-    Commander = deposits_orm.Commander
     count = sa.func.count(Deposit.id)
 
     statement = sa.select(count).where(Deposit.deleted_time.is_(None))
@@ -484,7 +486,16 @@ def _home_counts(session):
     statement = sa.select(sa.func.max(Deposit.uploaded_time))
     newest = session.scalar(statement)
 
-    statement = (sa.select(Deposit.commander_id, count)
+    return live, deleted, newest
+
+
+def _crew(session):
+    """(commanders not deleted, by name; deleted commanders; {commander id: live deposits
+    spotted})."""
+    Deposit = deposits_orm.Deposit
+    Commander = deposits_orm.Commander
+
+    statement = (sa.select(Deposit.commander_id, sa.func.count(Deposit.id))
                  .where(Deposit.deleted_time.is_(None))
                  .group_by(Deposit.commander_id))
     spotted = dict(session.execute(statement).all())
@@ -497,7 +508,7 @@ def _home_counts(session):
     statement = sa.select(sa.func.count(Commander.id)).where(Commander.deleted_time.is_not(None))
     gone = session.scalar(statement)
 
-    return live, deleted, newest, spotted, commanders, gone
+    return commanders, gone, spotted
 
 
 def _login_page(message='', status=200):
@@ -662,15 +673,13 @@ def logout(request: fastapi.Request):
 @app.get('/')
 def home():
     with deposits_orm.SessionFactory() as session:
-        live, deleted, newest, spotted, commanders, gone = _home_counts(session)
-        statement = sa.select(deposits_orm.AdminLogin)
-        logins = {row.commander_id: row for row in session.scalars(statement)}
+        live, deleted, newest = _home_counts(session)
+        commanders, _, _ = _crew(session)
 
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
     copies = _backups()
     lamp, release = _release_line()
     active = sum(1 for c in commanders if c.active)
-    now = _now()
 
     backup_rows = ''.join(f'<tr><td class="mono">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB'
                           f'</td></tr>' for n, b in copies)
@@ -691,11 +700,6 @@ def home():
         backup_now = ('<form method="post" action="/backup">'
                       '<button class="ghost">Back up now</button></form>')
 
-    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id))
-                    for c in commanders)
-    cards = cards or '<p class="dim">No commanders yet: add one above.</p>'
-    trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
-    gone_text = f' · {gone} deleted' if gone else ''
     deposit_counts = (f'<span class="big" id="live">{live}</span>'
                       f'<span class="dim" id="deleted">{deleted} deleted</span>')
 
@@ -705,6 +709,9 @@ def home():
 <div class="cards" aria-label="Status">
 <div class="card stat"><span class="label">Deposits</span>
 {deposit_counts}</div>
+<div class="card stat"><span class="label">Commanders</span>
+<a class="big" href="/commanders">{active}</a>
+<span class="dim">active · {len(commanders) - active} disabled</span></div>
 <div class="card stat"><span class="label">Newest upload</span>{when}</div>
 <div class="card stat"><span class="label">Database</span>
 <span class="big">{size_mb:.1f}<small class="dim"> MB</small></span>
@@ -712,7 +719,49 @@ def home():
 <div class="card stat"><span class="label">Last backup</span><span id="last-backup">{last}</span>
 {backup_now}</div>
 </div>
-<section id="commanders"><div class="bar"><h2>Commanders</h2>
+<section id="backups"><div class="bar"><h2>Backups</h2>
+<span class="dim">The server backs up at start and every 24 h; 14 are kept.
+Undo a delete: restore one.</span></div>
+<div class="panel scroll" style="padding:8px 16px"><table><tr><th>File</th><th>Size</th></tr>
+{backup_rows}</table></div>
+</section>""", '/')
+
+
+def _role_filter(commanders, role):
+    """Links All / Admins / Users with their numbers; `role` ('', 'admin', 'user') marked."""
+    links = []
+    for value, label in (('', 'All'), ('admin', 'Admins'), ('user', 'Users')):
+        count = sum(1 for c in commanders if value in ('', c.role.name))
+        here = ' class="on" aria-current="page"' if value == role else ''
+        query = f'?role={value}' if value else ''
+        links.append(f'<a href="/commanders{query}"{here}>{label} {count}</a>')
+
+    return f'<div class="filter" aria-label="Show">{"".join(links)}</div>'
+
+
+@app.get('/commanders')
+def commanders_page(role: str = ''):
+    role = role if role in ('admin', 'user') else ''
+    with deposits_orm.SessionFactory() as session:
+        commanders, gone, spotted = _crew(session)
+        statement = sa.select(deposits_orm.AdminLogin)
+        logins = {row.commander_id: row for row in session.scalars(statement)}
+
+    active = sum(1 for c in commanders if c.active)
+    now = _now()
+
+    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id))
+                    for c in commanders if role in ('', c.role.name))
+    if not cards:
+        none = 'None yet: add one above.'
+        if role == 'admin':
+            none = 'No admins yet: Make admin on a card.'
+        cards = f'<p class="dim">{none}</p>'
+    trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
+    gone_text = f' · {gone} deleted' if gone else ''
+
+    return _page('Commanders', f"""
+<div class="bar">
 <span class="dim">{active} active · {len(commanders) - active} disabled{gone_text}</span>
 <form method="post" action="/commanders" class="acts">
 <label for="new-name" class="dim">New commander</label>
@@ -721,6 +770,7 @@ def home():
 <select id="trial" name="trial"><option value="">now</option>
 {trial_options}<option value="open">when I allow it</option></select>
 <button class="primary">Add and show key</button></form></div>
+{_role_filter(commanders, role)}
 <div class="cards crew">{cards}</div>
 <p class="dim">Disable: key and uploads stop until Enable; their deposits stay in the team download.
 Delete: the key stops for good and the commander leaves this list; their deposits stay, with their
@@ -730,14 +780,7 @@ EDMC start or upload. Role admin: may use this admin page with a login of their 
 one-time link; only the main login makes links and backups, changes roles, and disables or deletes
 admins.
 Uploads and downloads are the same.
-</p>
-</section>
-<section id="backups"><div class="bar"><h2>Backups</h2>
-<span class="dim">The server backs up at start and every 24 h; 14 are kept.
-Undo a delete: restore one.</span></div>
-<div class="panel scroll" style="padding:8px 16px"><table><tr><th>File</th><th>Size</th></tr>
-{backup_rows}</table></div>
-</section>""", '/')
+</p>""", '/commanders')
 
 
 def _trial_until(trial):
@@ -783,7 +826,7 @@ def add_commander(name: str = fastapi.Form(''), trial: str = fastapi.Form('')):
 Settings, Access Key:</p>
 <p class="key"><code>{_e(commander.access_key)}</code></p>
 {trial_note}
-<p><a href="/#commanders">Back to the commanders</a></p>""")
+<p><a href="/commanders">Back to the commanders</a></p>""")
 
 
 def _live_commander(session, commander_id):
@@ -805,7 +848,7 @@ def set_active(commander_id: int, active: int = fastapi.Form(...)):
 
     _log(f'commander {commander.name!r} {"enabled" if active else "disabled"}')
 
-    return _back()
+    return _back('/commanders')
 
 
 @app.post('/commanders/{commander_id}/delete')
@@ -823,7 +866,7 @@ def delete_commander(commander_id: int, confirm: str = fastapi.Form('')):
 
     _log(f'commander {commander.name!r} deleted')
 
-    return _back()
+    return _back('/commanders')
 
 
 @app.post('/commanders/{commander_id}/trial')
@@ -835,7 +878,7 @@ def end_trial(commander_id: int):
 
     _log(f'commander {commander.name!r} team download allowed')
 
-    return _back('/#commanders')
+    return _back('/commanders')
 
 
 @app.post('/commanders/{commander_id}/role', dependencies=[fastapi.Depends(_main_login)])
@@ -856,7 +899,7 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
 
     _log(f'commander {commander.name!r} role {role}')
 
-    return _back()
+    return _back('/commanders')
 
 
 @app.post('/commanders/{commander_id}/invite', dependencies=[fastapi.Depends(_main_login)])
@@ -883,7 +926,7 @@ def make_invite(request: fastapi.Request, commander_id: int):
 {deposits_login.INVITE_H} hours. An older link or login of theirs no longer works.</p>
 <p class="key"><code>{_e(address)}</code></p>
 {here_only}
-<p><a href="/#commanders">Back to the commanders</a></p>""")
+<p><a href="/commanders">Back to the commanders</a></p>""")
 
 
 # Main login only: each copy pushes the oldest of 14 out, 14 clicks would end every undo.

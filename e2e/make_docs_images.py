@@ -1,4 +1,4 @@
-"""README images docs/admin-control-room.png and docs/admin-deposits.png from a scratch server.
+"""README images docs/admin-control-room.png, docs/admin-commanders.png and docs/admin-deposits.png from a scratch server.
 
     .venv/Scripts/python.exe e2e/make_docs_images.py
 
@@ -106,8 +106,10 @@ def main():
         found = call(admin + "/deposits?" + urllib.parse.urlencode({"commander": "CMDR Tamsin Rook"}), auth=True)
         rook = re.search(r'action="/commanders/(\d+)/delete-deposits"', found).group(1)
         call(admin + f"/commanders/{rook}/active", form={"active": 0}, auth=True)
+        call(admin + "/commanders/1/role", form={"role": "admin"}, auth=True)
         call(admin + "/backup", form={}, auth=True)
-        render(admin, "/", "admin-control-room", height=1060)
+        render(admin, "/", "admin-control-room", height=520)
+        render(admin, "/commanders", "admin-commanders", height=640)
         render(admin, "/deposits", "admin-deposits", opened=1, height=620)
     finally:
         server.terminate()

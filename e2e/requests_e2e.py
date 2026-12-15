@@ -67,6 +67,14 @@ def submit(key, deposits, after=None, features=None):
         return status, {"text": text[:200]}
 
 
+def ago(hours):
+    """That many hours ago, as the plugin writes times."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+
+
+MARKED = ago(48)        # one value per run: a resend must be the same bookmark
+
+
 def download(key, after=0, features=None):
     """Every page from `after` -> ({body: entry} of this run's deposits, last rev)."""
     _, page = submit(key, [], after=after, features=features)
@@ -131,7 +139,7 @@ def deposit(body, lat, lon, **over):
     entry = {"system": f"E2E Req {RUN} System", "system_address": 1000 + int(RUN), "body": f"E2E Req {RUN} {body}",
              "location": 1, "material": "Monazite", "rigs": 3, "latitude": lat, "longitude": lon,
              "planet_radius": 2_000_000.0, "amount": "High", "density": "Medium", "depleted": False,
-             "depleted_at": None, "marked_at": "2026-12-13T10:00:00Z", "commander": "x"}
+             "depleted_at": None, "marked_at": MARKED, "commander": "x"}
     entry.update(over)
     return entry
 
@@ -177,7 +185,7 @@ def main():
           {k: a.get(k) for k in ("spotted_by", "latitude", "rigs", "density", "amount")})
     top = page.get("rev")
 
-    status, answer = submit(keys["Bravo"], [deposit("A", 10.0003, 20.0, depleted=True, depleted_at="2026-12-13T11:00:00Z")])
+    status, answer = submit(keys["Bravo"], [deposit("A", 10.0003, 20.0, depleted=True, depleted_at=ago(4))])
     _, later = submit(keys["Charlie"], [], after=top)
     a = {d["body"]: d for d in later.get("deposits", [])}.get(f"E2E Req {RUN} A", {})
     check("6 Bravo marks A depleted: changed, Charlie's next download has A depleted, depleted_by Bravo",
@@ -185,9 +193,9 @@ def main():
           and a.get("depleted_by") == names["Bravo"], {k: a.get(k) for k in ("depleted_at", "depleted_by")})
     status, answer = submit(keys["Alpha"], [a1])
     check("7 Alpha resends A without the mark: depleted stays (same)", status == 200 and answer.get("same") == 1, answer.get("same"))
-    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, mined_again_at="2026-12-13T09:00:00Z")])
+    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, mined_again_at=ago(30))])
     check("8 mined_again_at older than the mark: depleted stays (same)", status == 200 and answer.get("same") == 1, answer.get("same"))
-    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, mined_again_at="2026-12-13T12:00:00Z")])
+    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, mined_again_at=ago(3))])
     _, later = submit(keys["Charlie"], [], after=top)
     a = {d["body"]: d for d in later.get("deposits", [])}.get(f"E2E Req {RUN} A", {})
     check("9 mined_again_at newer than the mark: depleted cleared for the team, depleted_by gone",
@@ -258,7 +266,7 @@ def main():
           {k: c.get(k) for k in ("id", "deleted")})
 
     bravo = commander_id(names["Bravo"]) or 0
-    _, home = call(ADMIN + "/", headers=AUTH)
+    _, home = call(ADMIN + "/commanders", headers=AUTH)
     wrong, page = call(ADMIN + f"/commanders/{bravo}/delete", form={"confirm": "Bravo"}, headers=BROWSER)
     still, _ = submit(keys["Bravo"], [])
     check("22 delete Bravo with a wrong name typed: refused, key still works",
@@ -266,8 +274,8 @@ def main():
     status, _ = call(ADMIN + f"/commanders/{bravo}/delete", form={"confirm": names["Bravo"]}, headers=BROWSER)
     dead, _ = submit(keys["Bravo"], [])
     enable_deleted, _ = call(ADMIN + f"/commanders/{bravo}/active", form={"active": 1}, headers=BROWSER)
-    _, home = call(ADMIN + "/", headers=AUTH)
-    submit(keys["Alpha"], [deposit("A", 10.0, 20.0, depleted=True, depleted_at="2026-12-13T13:00:00Z")])
+    _, home = call(ADMIN + "/commanders", headers=AUTH)
+    submit(keys["Alpha"], [deposit("A", 10.0, 20.0, depleted=True, depleted_at=ago(2))])
     submit(keys["Bravo"], [])
     mine, _ = download(keys["Charlie"])
     check("23 delete Bravo with the name: key 401, enable on the deleted one 404, gone from the list, deposits keep names",
@@ -276,7 +284,7 @@ def main():
     status, new_key = add_commander(names["Bravo"])
     old, _ = submit(keys["Bravo"], [])
     fresh, _ = submit(new_key or "x", [])
-    _, home = call(ADMIN + "/", headers=AUTH)
+    _, home = call(ADMIN + "/commanders", headers=AUTH)
     check("24 add Bravo again: a new key works, the old one stays 401, back in the list",
           status == 200 and new_key and new_key != keys["Bravo"] and old == 401 and fresh == 200 and names["Bravo"] in home,
           f"old {old}, new {fresh}")
@@ -290,9 +298,9 @@ def main():
     status, up = submit(keys["Delta"], [deposit("D", 14.0, 24.0)])
     _, asked = submit(keys["Delta"], [], after=0)
     _, open_up = submit(keys["Echo"], [])
-    _, home = call(ADMIN + "/", headers=AUTH)
+    _, home = call(ADMIN + "/commanders", headers=AUTH)
     delta = card(home, names["Delta"])
-    home_png = shot("/", "home") if os.path.exists(EDGE) else 0          # while Delta and Echo are on trial
+    home_png = shot("/commanders", "home") if os.path.exists(EDGE) else 0          # while Delta and Echo are on trial
     check("25 trial 7 days: upload stored, no rev in the answer, after=0 answers no rev and no deposits; "
           "card TRIAL with the date and Allow download now; 'open' trial no rev; 5 days not offered: 400",
           status == 200 and up.get("new") == 1 and "rev" not in up and "rev" not in asked and "deposits" not in asked
@@ -306,7 +314,7 @@ def main():
     allowed, _ = call(ADMIN + f"/commanders/{delta_id}/trial", form={}, headers=BROWSER)
     _, after_allow = submit(keys["Delta"], [])
     got, _ = download(keys["Delta"])
-    _, home = call(ADMIN + "/", headers=AUTH)
+    _, home = call(ADMIN + "/commanders", headers=AUTH)
     check("27 Allow download now: rev in the answer, download from 0 has the team's deposits, card ACTIVE",
           allowed in (200, 303) and "rev" in after_allow and f"E2E Req {RUN} A" in got and "ACTIVE" in card(home, names["Delta"]),
           f"{allowed}, {sorted(got)[:3]}")

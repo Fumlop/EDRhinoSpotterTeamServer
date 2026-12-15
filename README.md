@@ -12,11 +12,14 @@ FastAPI, Uvicorn, SQLAlchemy.
 
 1. **Install.** Run `./install.sh` (Linux / Raspberry Pi) or `install.bat` (Windows).
    It sets up Python packages in `.venv`, creates the database and writes `.env`
-   with a new admin password. Debian / Pi OS first: `apt install python3 python3-venv`.
+   with a new admin password, shown once at the end: save it. Debian / Pi OS first: `apt install python3 python3-venv`.
 2. **Start.** Run `./run_server.sh` (Linux) or `run_server.bat` (Windows).
    The server listens on `127.0.0.1:9000`.
 3. **Open the admin page** on the same machine: `http://127.0.0.1:9001/`.
-   Password: `ADMIN_PASSWORD` in `.env`.
+   Password: the one `install` showed, also `ADMIN_PASSWORD` in `.env`. To change it, edit it
+   there (12+ characters) and restart the server.
+   A server without a screen (VPS, Pi): run `ssh -L 9001:127.0.0.1:9001 USER@SERVER` on your own
+   PC, keep it open, and open the same address there.
 4. **Add your commanders.** Under Commanders type a name and press
    *Add and show key*. The key is shown once: send it to that commander privately.
 5. **Make it reachable over https** (see [Reach it from the internet](#reach-it-from-the-internet)).
@@ -31,9 +34,12 @@ FastAPI, Uvicorn, SQLAlchemy.
 ![Control room](docs/admin-control-room.png)
 
 **Control room**: is the server running, is there a newer release, how many
-deposits, newest upload, database size, last backup, *Back up now*.
+deposits and commanders, newest upload, database size, backups, *Back up now*.
 
-**Commanders**: one card per commander.
+![Commanders](docs/admin-commanders.png)
+
+**Commanders**: one card per commander; *All*, *Admins*, *Users* filter the list.
+Only the main login can disable or delete an admin, or change a role.
 
 | Button | What happens |
 |---|---|
@@ -247,6 +253,8 @@ access key; that still works.
   plugin sends `mined_again_at` (first ton 14 days or more after the Depleted
   mark) and the server takes the mark off when that is newer. An older Depleted
   mark sent again is ignored.
+- A Depleted mark is taken off 40 days after it was set: the deposit is active again for
+  everyone. A mark that old in an upload is ignored.
 - Refused per entry: a material that is not a surface material, a date before
   2014-12-16 or more than 24 h ahead of the server clock (UTC; a time without
   offset counts as UTC), numbers out of range, names over 64 characters or with

@@ -148,7 +148,7 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
    shows it.
 5. `/health` 200 without a key.
 6. Alice's plugin uploads the live bookmark copy in batches of 50: panel
-   status "N bookmarks uploaded"; every bookmark has a row on the same body +
+   status "N bookmarks uploaded"; every uploaded bookmark (plugin 8.2.2: own ones, teammates' only when mined again or marked depleted there) has a row on the same body +
    material within 100 m; no two rows of one body + material within 100 m;
    every row spotted by Alice; revs distinct.
 7. Alice resends everything (upload_data.json deleted): row count and
@@ -303,3 +303,8 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     mixed-up logins, rights of an invited admin, disable by command line, new and expired links (time
     moved in the db), made user, deleted, names in the log. The QR code is compared with one drawn
     from the same address; no phone reads it.
+32. Depleted marks 40 d old, own db, two commanders. Ways it can fail: never taken off; taken off
+    early (39.9 d); without a new `rev` (nobody downloads it), or all with one `rev`; a mark without a
+    time stays for ever; amount stays "Depleted"; a deleted deposit changed; the old mark sent again by
+    an older plugin brings it back; a new mark refused; a new `rev` at every start. Ages are written
+    into the db while the server is down. Not covered: the hourly run (only the one at the start).
