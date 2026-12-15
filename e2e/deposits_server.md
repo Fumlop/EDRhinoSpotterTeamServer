@@ -133,6 +133,11 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
 12. Raw POST of 4 entries: one with a bad date, one missing `latitude`, one with
     `depleted` "yes", one good with unknown keys: 200, skipped 3, the good one
     stored; the server log names each skipped entry and its reason.
+    A valid key with a newline after, CRLF before, or space / tab / no-break space
+    around it: trimmed, 200. Refused keys, each 401 with length and whitespace count
+    (after the trim) in the log and no part of the key: a valid one with a space and a
+    tab inside (66, 2), cut to 40 (40, 0); a wrong one of 64 plus a newline (64, 0).
+    Empty, blank, null, number or list as key: 401, not a 500 from trim or count.
 13. 2 threads x 20 new deposits posted at once: 40 rows, 40 distinct revs.
 14. Live db and live `upload_data.json` untouched.
 15. A SQLite trigger aborts the second insert of a 2-entry batch: 500, neither

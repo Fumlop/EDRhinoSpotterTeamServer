@@ -41,7 +41,7 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `submit(data)` | POST /submit: check, authenticate, rate limit, store, answer counts + token + rev or download page |
 | `health()` | GET /health: `{"status": "ok"}`, no key |
 | `limit_body` | middleware: 411 without Content-Length, 413 over `MAX_BODY`, before the body is read |
-| `_check_request(data)` | the request's own fields: `access_key`, `deposits`, `after`, `features`; 401 / 400 / 413 |
+| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`; 401 / 400 / 413 |
 | `_over_rate(commander_id)` | True after `RATE_PER_MIN` requests in 60 s |
 | `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
 | `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |

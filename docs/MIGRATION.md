@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (1.6.0) without
+How to bring a running team server to the newest release (1.6.1) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -38,6 +38,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 | 1.2.0 | `deposit.terrain`, `deposit.depleted_by_id`, `commander.deleted_time` | `upgrade` |
 | 1.3.0 | `commander.trial_until` | `upgrade` |
 | 1.4.0 | none | - |
+| 1.6.1 | none | - |
 | 1.6.0 | no schema change; `deposit.planet_radius` filled from the body's other deposits; duplicates within 100 m marked deleted once (`setting` `dedupe_done`); `db_version` = `1.6.0` | `upgrade` |
 | 1.5.0 | tables `role`, `terrain`; `commander.role` -> `role_id`, `deposit.terrain` -> `terrain_id`, `deposit.system_address` -> `system.address`; `body` gets `system_id` and `journal_id` (journal BodyID); `system.name` and `body.name` no longer unique; `setting` `db_version` = `1.5.0` | `upgrade` |
 
