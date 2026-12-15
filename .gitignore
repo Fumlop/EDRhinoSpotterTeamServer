@@ -2,6 +2,8 @@
 __pycache__/
 ed_deposits.db*
 backups/
+# Databases received by an upload link.
+migration/
 .env
 *.pem
 # Lightsail server: install and admin scripts.

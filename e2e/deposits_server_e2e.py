@@ -624,6 +624,109 @@ def admin_invite_checks(first_env, admin_port):
           and "Traceback" not in said and not any(s in said for s in secret), [s[:4] for s in secret if s in said])
 
 
+def migration_checks(first_env, admin_port):
+    """33. A database sent by a one-time upload link."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Move-" + "p7Rw3Nc9Xa"
+    home = os.path.join(OUT, "move")
+    folder, env = os.path.join(home, "migration"), {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(home, "ed_deposits.db")}
+    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
+        env.pop(name, None)
+    os.makedirs(home)
+    proc, _ = start_server(EXAMPLE, env, "move.log")
+    wait_for(lambda: log_text("move.log").count("admin UI on"), 10)
+    _, main = admin_login(admin, password)
+    page = {"Sec-Fetch-Site": "same-origin"}
+
+    old = os.path.join(home, "old.db")                     # a 1.5.0-like file: the live schema without 2.0.0's tables
+    with contextlib.closing(sqlite3.connect(first_env["DEPOSITS_DB"])) as src, contextlib.closing(sqlite3.connect(old)) as dst:
+        src.backup(dst)
+        dst.executescript("DROP TABLE admin_session; DROP TABLE admin_login; UPDATE setting SET value='1.5.0' WHERE name='db_version'")
+        want = [dst.execute(q).fetchone()[0] for q in
+                ("SELECT count(*) FROM commander", "SELECT count(*) FROM deposit WHERE deleted_time IS NULL")]
+    good = open(old, "rb").read()
+    with_trigger = os.path.join(home, "trigger.db")
+    shutil.copy(old, with_trigger)
+    with contextlib.closing(sqlite3.connect(with_trigger)) as conn:
+        # Named as a table made after it: a check by name finds only the table.
+        conn.executescript("CREATE TRIGGER zz AFTER UPDATE ON deposit BEGIN DELETE FROM commander; END; CREATE TABLE zz (a)")
+    other = os.path.join(home, "other.db")
+    with contextlib.closing(sqlite3.connect(other)) as conn:
+        conn.executescript("CREATE TABLE note (text)")
+
+    def new_link():
+        made = requests.post(admin + "/migration", auth=main, headers=page, timeout=10).text
+        return re.search(r"/migrate/[\w-]{43}", made)[0]
+
+    def send(path, data, headers=None):
+        return requests.post(admin + path, files={"file": ("../../evil.db", data)}, headers=headers, timeout=60)
+
+    def stored():
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    start = requests.get(admin + "/", auth=main, timeout=5).text
+    stranger = requests.post(admin + "/migration", headers=page, timeout=5, allow_redirects=False).status_code
+    older, link = new_link(), new_link()
+    open_page = requests.get(admin + link, timeout=5)
+    check("33 button on the control room; link needs the login; its page opens without one; a newer link ends the older",
+          'action="/migration"' in start and stranger == 303 and open_page.status_code == 200 and 'type="file"' in open_page.text
+          and requests.get(admin + older, timeout=5).status_code == 404, f"{stranger}, {open_page.status_code}")
+
+    big = b"x" * (200 * 1024)
+    bogus = [send("/migrate/" + "A" * 43, big, page).status_code, send(older, big, page).status_code, send(link + "x", big).status_code]
+    with socket.create_connection(("127.0.0.1", admin_port), timeout=5) as raw:
+        raw.sendall(f"POST {link} HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=b\r\n"
+                    f"Content-Length: {51 * 1024 * 1024}\r\n\r\n".encode())
+        too_big = raw.recv(64).split()[1]
+    check("33 a made-up or older link reads no large body (413); over 50 MB 413 also on the valid one",
+          bogus == [413] * 3 and too_big == b"413" and stored() == [], f"{bogus}, {too_big}")
+
+    wrong = {"text": b"hello", "empty": b"", "other": open(other, "rb").read(), "trigger": open(with_trigger, "rb").read(),
+             "cut": good[:len(good) // 2]}
+    answers = {what: send(link, data, page) for what, data in wrong.items()}
+    none = requests.post(admin + link, data={"a": "b"}, headers=page, timeout=5).status_code
+    check("33 no database, another one, one with a trigger, a cut one, no file: 400 with what to do, nothing kept, link still open",
+          all(a.status_code == 400 and "ed_deposits.db" in a.text for a in answers.values()) and none == 400 and stored() == []
+          and requests.get(admin + link, timeout=5).status_code == 200, f"{ {k: a.status_code for k, a in answers.items()} }, {none}, {stored()}")
+
+    with socket.create_connection(("127.0.0.1", admin_port), timeout=5) as raw:         # one that never finishes
+        raw.sendall(f"POST {link} HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=b\r\n"
+                    f"Content-Length: {1024 * 1024}\r\n\r\n--b".encode())
+        time.sleep(1)
+        second = send(link, good).status_code
+        others = requests.get(admin + "/login", timeout=5).status_code
+    freed = wait_for(lambda: send(link, b"hello").status_code == 400, 10)
+    check("33 an upload that hangs: a second one 409, the rest of the page works; its end frees the place",
+          second == 409 and others == 200 and freed and stored() == [], f"{second}, {others}, {stored()}")
+
+    live_before = open(env["DEPOSITS_DB"], "rb").read()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        codes = sorted(a.status_code for a in pool.map(lambda _: send(link, good), range(4)))    # as curl: no Origin
+    files = stored()
+    same = len(files) == 1 and open(os.path.join(folder, files[0]), "rb").read() == good
+    start = requests.get(admin + "/", auth=main, timeout=5).text
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn:
+        live = conn.execute("SELECT count(*) FROM commander").fetchone()[0]
+    said = log_text("move.log")
+    check("33 sent 4 times at once: one is kept, byte for byte, under the server's own name; the link is used up; listed for the main login",
+          codes.count(200) == 1 and all(c in (200, 404, 409, 413) for c in codes) and same and re.fullmatch(r"upload-[\d-]+\.db", files[0])
+          and requests.get(admin + link, timeout=5).status_code == 404 and files[0] in start
+          and not os.path.exists(os.path.join(home, "evil.db")), f"{codes}, {files}")
+    check("33 the running database is not replaced; counts in the log, the link not",
+          live == 0 and live_before and f"received from 127.0.0.1: {want[0]} commanders, {want[1]} deposits" in said
+          and link.split("/")[-1] not in said and older.split("/")[-1] not in said, f"{live} commanders live, sent {want}")
+
+    link = new_link()
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+        conn.execute("UPDATE setting SET value = substr(value, 1, 65) || '2026-01-01T00:00:00' WHERE name = 'migration_link'")
+    late = [requests.get(admin + link, timeout=5).status_code, send(link, good, page).status_code]
+    check("33 link older than 24 h (time moved in the db): 404, file refused", late[0] == 404 and late[1] in (404, 413) and stored() == files, f"{late}")
+    stop_server(proc)
+
+    moved = {**env, "DEPOSITS_DB": os.path.join(folder, files[0]), "PORT": str(free_port())}
+    code, text = cli("upgrade", env=moved)
+    check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.0.0" in text, text.strip()[-200:])
+
+
 def rows(db):
     """Server deposits: dicts with body, material, lat, lon, radius, rigs, depleted, spotter, density, amount, rev."""
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -2162,6 +2265,7 @@ def main():
     admin_public_checks(first_env, admin_port, admin_closed_with)
     admin_invite_checks(first_env, admin_port)
     return_checks(first_env)
+    migration_checks(first_env, admin_port)
 
     # 20. Fuzz: 110 requests with mutated entries (Frank's key), 100 junk bodies before the key check.
     rng = random.Random(20261213)

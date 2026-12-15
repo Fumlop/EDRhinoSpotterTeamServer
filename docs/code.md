@@ -170,6 +170,21 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_backups()` | backup files, newest first |
 
 
+## deposits_migration
+
+A database someone sends by a one-time link made on the control room (main login), kept as `migration/upload-<UTC>.db`
+beside the db. Never loaded by the server. One link at a time: `setting` `migration_link`, sha256 and end. `guard`
+reads a body over 16 KB (up to 50 MB) only for a valid link, one upload at a time. Checked: SQLite `quick_check`, tables `commander` and
+`deposit`, no triggers or views.
+
+| Function | What it does |
+|---|---|
+| `make_link()` | token of a new link, 24 h; an older one ends |
+| `is_open(token)` | link valid |
+| `receive(token, source)` | file checked and stored, link used up; `ValueError` for a wrong file |
+| `files()` | databases received, newest first |
+
+
 ## deposits_login
 
 Main login: `ADMIN_PASSWORD`, `ADMIN_TOTP`. Further admins: table `admin_login`; a code only when they set one up (`totp_key` not empty).

@@ -9,13 +9,14 @@ Database: new tables `admin_login` and `admin_session`, `db_version` 2.0.0 (`upg
 - Optional authenticator code (TOTP): `deposits_cli.py totp` makes the key, `ADMIN_TOTP` in `.env` turns it on. Asked on a second page after the password. Each code works once.
 - Commanders on a page of their own (`/commanders`), filter All / Admins / Users; the control room shows how many. *show* behind the key on a card shows the whole access key again; the log names who looked.
 - `install`: the new admin password is shown at the end of the first setup, with the reminder to save it (not when the output of `install.sh` goes to a file: there the place in `.env`). Over SSH also the tunnel command for the admin page.
+- *Upload link* on the control room (main login): a one-time link, 24 h, by which someone sends their team database without a login. Checked and kept in `migration/`, not loaded.
 - Guess limit: 10 wrong logins per address (IPv6: per /64) and 100 of all addresses in 10 min. Before, a faked `X-Forwarded-For` gave unlimited guesses on a request from the same machine (a proxy there, or the SSH tunnel), and 10 wrong guesses through a proxy locked out the admin too. Now whoever is logged in stays in, and the server machine itself is exempt from the 100.
 - Depleted marks are taken off by the server 40 days after they were set (at start and every hour), and one that old in an upload is ignored. Before, only a ton mined there cleared a mark: each plugin took it off after 40 days, uploaded that without effect, and got the mark back with the next full download.
 - Server log: each login, logout and wrong login with its address.
 - `ADMIN_PROXY`: the https proxy in front of a public admin page; needs `ADMIN_TOTP`, accepts only https. Without it, a request with proxy headers is refused (403): an admin page that was reachable through Caddy or a Cloudflare Tunnel against the README stops working until both are set; the log names the reason. [README.md](README.md#admin-page-on-the-internet).
 - A malformed `Origin` header gives 403 (before: error 500). Forms over 16 KB refused before the login; `X-Content-Type-Options`, and HSTS over https.
 - The login check reads the path from the request line, not from a URL built with the `Host` header.
-- E2E: check 32 (marks 40 d old), check 31 (one-time links), check 30 (proxy played by the test, no real nginx), check 26 with the login page. `deposits_server_e2e.py` 234/235 with plugin 8.2.2 (check 14, live `upload_data.json` untouched: EDMC was started during the run), `requests_e2e.py` 32/32, `import_e2e.py` 10/10, `dedupe_e2e.py` 26/26. `install.bat` run as a first setup by hand; `install.sh` only in Git Bash on Windows, not on Linux.
+- E2E: check 33 (database by upload link), check 32 (marks 40 d old), check 31 (one-time links), check 30 (proxy played by the test, no real nginx), check 26 with the login page. `deposits_server_e2e.py` 243/243 with plugin 8.2.2, `requests_e2e.py` 32/32, `import_e2e.py` 10/10, `dedupe_e2e.py` 26/26. `install.bat` run as a first setup by hand; `install.sh` only in Git Bash on Windows, not on Linux.
 
 ## 1.6.2
 

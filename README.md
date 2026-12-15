@@ -68,6 +68,11 @@ Undo: restore a backup.
 
 **Backups**: the list of copies in `backups/`.
 
+**Migration**: *Upload link* makes a link (once, 24 hours) by which someone sends you the database of
+their team server, without a login. It is kept in `migration/` beside your database and not loaded by itself. To use it:
+stop the server, put it in place of `ed_deposits.db`, run `python deposits_cli.py upgrade`, start the server.
+Your own commanders, deposits and admin logins are replaced. Behind nginx set `client_max_body_size 50m`.
+
 ### Admin page access
 
 - Only on the server machine by default (`ADMIN_HOST=127.0.0.1`, `ADMIN_PORT=9001`).

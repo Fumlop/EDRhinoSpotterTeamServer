@@ -5,6 +5,7 @@ default 127.0.0.1:9001, only when ADMIN_PASSWORD (12+ characters) is set. Login 
 deposits_login. Plain http: 127.0.0.1, a LAN address or an SSH tunnel; on the internet only behind
 an https proxy named in ADMIN_PROXY, with ADMIN_TOTP.
 """
+import asyncio
 import contextvars
 import datetime
 import html
@@ -26,6 +27,7 @@ import uvicorn
 
 import deposits_config
 import deposits_login
+import deposits_migration
 import deposits_orm
 import deposits_update
 import deposits_util
@@ -52,6 +54,9 @@ app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 # Who sends the request, set by guard: '' main login, else the commander's name.
 _admin = contextvars.ContextVar('admin')
+
+# One database upload at a time: each may take MAX_FILE in /tmp (memory on some systems) and on disk.
+_upload_slot = asyncio.Lock()
 
 # Referrer-Policy: no-referrer makes browsers send Origin: null on POST.
 HEADERS = {
@@ -117,6 +122,7 @@ button { font: 500 13px "Segoe UI", system-ui, sans-serif; min-height: 36px; pad
 button:hover { border-color: var(--soft); color: var(--text); }
 button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent);
   font-weight: 600; }
+input[type=file] { padding: 6px 10px; }
 .inline { display: inline; }
 button.link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit;
   text-decoration: underline; }
@@ -249,7 +255,16 @@ def _text(message, status):
     return fastapi.responses.PlainTextResponse(message, status)
 
 
-def _refusal(request):
+def _is_upload(request):
+    """Whether the request sends a file to a valid upload link: only then a large body is read,
+    and the link alone is enough (curl sends no Origin)."""
+    path = request.scope['path']
+
+    return (request.method == 'POST' and path.startswith('/migrate/')
+            and deposits_migration.is_open(path[len('/migrate/'):]))
+
+
+def _refusal(request, upload):
     """(message, status) for a request that gets no page, None when it may go on."""
     error = deposits_login.proxy_error(request)
     if error:
@@ -262,10 +277,14 @@ def _refusal(request):
     if not (length.isascii() and length.isdigit()) or 'transfer-encoding' in request.headers:
         return 'Content-Length required', 411
 
-    if int(length) > MAX_FORM:
-        return f'Form over {MAX_FORM} bytes', 413
+    if upload and _upload_slot.locked():
+        return 'Another upload is running: try again in a minute.', 409
 
-    if not _same_origin(request):
+    most = deposits_migration.MAX_FILE if upload else MAX_FORM
+    if int(length) > most:
+        return f'Form over {most} bytes', 413
+
+    if not upload and not _same_origin(request):
         return 'Refused: form not sent from this admin page.', 403
 
     return None
@@ -274,14 +293,15 @@ def _refusal(request):
 @app.middleware('http')
 async def guard(request, call_next):
     """Proxy rules, form size, same-origin POSTs, session, security headers on every answer.
-    Without a session only /login and one-time links.
+    Without a session only /login and one-time links (login, database upload).
     Details: docs/code.md#deposits_admin
     """
-    refused = _refusal(request)
+    upload = _is_upload(request)
+    refused = _refusal(request, upload)
 
     # Not request.url.path: that one is parsed from the Host header, too.
     path = request.scope['path']
-    is_open = path in ('/login', '/login/code') or path.startswith('/invite/')
+    is_open = path in ('/login', '/login/code') or path.startswith(('/invite/', '/migrate/'))
     who = None
 
     if not refused and not is_open:
@@ -290,6 +310,9 @@ async def guard(request, call_next):
 
     if refused:
         response = _text(*refused)
+    elif upload:
+        async with _upload_slot:
+            response = await call_next(request)
     elif is_open or who is not None:
         response = await call_next(request)
     else:
@@ -676,6 +699,21 @@ def logout(request: fastapi.Request):
     return response
 
 
+def _migration_section():
+    """Control room, main login: button for an upload link, databases received."""
+    rows = ''.join(f'<tr><td class="mono">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB</td></tr>'
+                   for n, b in deposits_migration.files())
+    table = ''
+    if rows:
+        table = ('<div class="panel scroll" style="padding:8px 16px"><table>'
+                 f'<tr><th>File</th><th>Size</th></tr>{rows}</table></div>')
+
+    return ('<section id="migration"><div class="bar"><h2>Migration</h2>'
+            '<span class="dim">Someone sends you their database by a one-time link.</span>'
+            '<form method="post" action="/migration"><button class="ghost">Upload link</button>'
+            f'</form></div>{table}</section>')
+
+
 @app.get('/')
 def home():
     with deposits_orm.SessionFactory() as session:
@@ -706,6 +744,7 @@ def home():
         backup_now = ('<form method="post" action="/backup">'
                       '<button class="ghost">Back up now</button></form>')
 
+    migration = _migration_section() if _admin.get() == '' else ''
     deposit_counts = (f'<span class="big" id="live">{live}</span>'
                       f'<span class="dim" id="deleted">{deleted} deleted</span>')
 
@@ -730,7 +769,8 @@ def home():
 Undo a delete: restore one.</span></div>
 <div class="panel scroll" style="padding:8px 16px"><table><tr><th>File</th><th>Size</th></tr>
 {backup_rows}</table></div>
-</section>""", '/')
+</section>
+{migration}""", '/')
 
 
 def _role_filter(commanders, role):
@@ -914,6 +954,17 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
     return _back('/commanders')
 
 
+def _link(request, path):
+    """(whole address of `path` as this admin page is open, HTML warning when that address works
+    only on this PC)."""
+    here_only = ''
+    if request.url.hostname in ('127.0.0.1', 'localhost', '::1'):
+        here_only = ('<p class="warn">This address works only on this PC. For someone else: '
+                     'open the admin page at its own address and make the link there.</p>')
+
+    return f'{request.url.scheme}://{request.headers.get("host")}{path}', here_only
+
+
 @app.post('/commanders/{commander_id}/invite', dependencies=[fastapi.Depends(_main_login)])
 def make_invite(request: fastapi.Request, commander_id: int):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
@@ -926,12 +977,7 @@ def make_invite(request: fastapi.Request, commander_id: int):
 
     _log(f'one-time link for the admin login of {commander.name!r} made')
 
-    here_only = ''
-    if request.url.hostname in ('127.0.0.1', 'localhost', '::1'):
-        here_only = ('<p class="warn">This address works only on this PC. For someone else: '
-                     'open the admin page at its own address and make the link there.</p>')
-
-    address = f'{request.url.scheme}://{request.headers.get("host")}/invite/{token}'
+    address, here_only = _link(request, f'/invite/{token}')
 
     return _page(f'Login link for {commander.name}', f"""
 <p>Shown only now. Send it to {_e(commander.name)} privately; it works once, for
@@ -947,6 +993,69 @@ def backup_now():
     _log(f'backup {os.path.basename(deposits_util.backup())}')
 
     return _back()
+
+
+@app.post('/migration', dependencies=[fastapi.Depends(_main_login)])
+def make_upload_link(request: fastapi.Request):
+    token = deposits_migration.make_link()
+    _log('one-time link for a database upload made')
+    address, here_only = _link(request, f'/migrate/{token}')
+
+    return _page('Upload link', f"""
+<p>Shown only now. Send it privately; it works once, for {deposits_migration.LINK_H} hours.</p>
+<p class="key"><code>{_e(address)}</code></p>
+{here_only}
+<p><a href="/#migration">Back</a></p>""")
+
+
+def _upload_page(token, message='', status=200):
+    """Page behind an upload link. 404 when not valid."""
+    if not deposits_migration.is_open(token):
+        return _html('Link not valid', (
+            '<main class="panel login"><h1>Link not valid</h1><p>It was used already, is older '
+            f'than {deposits_migration.LINK_H} hours, or there is a newer one. Ask for a new '
+            'link.</p></main>'), 404)
+
+    return _html('Send the database', f"""
+<main class="panel login wide"><h1>Send the team database</h1>
+<p>Stop your team server first. Then choose its file <code>ed_deposits.db</code>.</p>
+<p class="bad">{_e(message)}</p>
+<form method="post" enctype="multipart/form-data" action="/migrate/{urllib.parse.quote(token)}">
+<input name="file" type="file" aria-label="Database file" required>
+<button class="primary">Send</button></form></main>""", status)
+
+
+@app.get('/migrate/{token}')
+def upload_page(token: str):
+    return _upload_page(token)
+
+
+@app.post('/migrate/{token}')
+def upload(request: fastapi.Request, token: str, file: fastapi.UploadFile | None = None):
+    if file is None or not deposits_migration.is_open(token):
+        return _upload_page(token, 'Choose the file first.', 400)
+
+    visitor = deposits_login.address(request)
+    try:
+        received = deposits_migration.receive(token, file.file)
+    except ValueError as exc:
+        logger.warning(f'migration: file from {visitor} refused: {exc}')
+        return _upload_page(token, 'This is not a team server database, or it is damaged. '
+                                   'Choose ed_deposits.db.', 400)
+    except OSError as exc:
+        logger.error(f'migration: file from {visitor} not stored: {exc.strerror}')
+        return _upload_page(token, 'The server could not store the file. Tell its admin.', 500)
+
+    if received is None:
+        return _upload_page(token)
+
+    name, commanders, deposits = received
+    logger.info(f'migration: {name} received from {visitor}: {commanders} commanders, '
+                f'{deposits} deposits')
+
+    return _html('Received', (
+        f'<main class="panel login"><h1>Received, thank you</h1><p>'
+        f'{_plural(commanders, "commander")}, {_plural(deposits, "deposit")}.</p></main>'))
 
 
 def _delete(session, deposits):

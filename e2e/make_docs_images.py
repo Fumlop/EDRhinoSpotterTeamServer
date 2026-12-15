@@ -108,7 +108,7 @@ def main():
         call(admin + f"/commanders/{rook}/active", form={"active": 0}, auth=True)
         call(admin + "/commanders/1/role", form={"role": "admin"}, auth=True)
         call(admin + "/backup", form={}, auth=True)
-        render(admin, "/", "admin-control-room", height=520)
+        render(admin, "/", "admin-control-room", height=580)
         render(admin, "/commanders", "admin-commanders", height=640)
         render(admin, "/deposits", "admin-deposits", opened=1, height=620)
     finally:
