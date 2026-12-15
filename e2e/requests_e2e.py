@@ -257,12 +257,13 @@ def main():
     check("20 spotter sends an unknown terrain 'lava': stored as none, not refused",
           status == 200 and answer.get("changed") == 1 and mine_all.get(f"E2E Req {RUN} A", {}).get("terrain") is None,
           answer.get("changed"))
-    flagged, _ = download(keys["Charlie"], features=["deleted"])
+    flagged, _ = download(keys["Charlie"], 1, features=["deleted"])          # after 0: a full download, no deleted ones
+    whole, _ = download(keys["Charlie"], features=["deleted"])
     plain, _ = download(keys["Charlie"])
     c = flagged.get(f"E2E Req {RUN} C", {})
-    check("21 features ['deleted']: the deleted C comes with deleted true, id and position; without it C is left out",
+    check("21 features ['deleted']: the deleted C comes with deleted true, id and position; without it, and in a full download, C is left out",
           c.get("deleted") is True and isinstance(c.get("id"), int) and c.get("latitude") == 12.0
-          and f"E2E Req {RUN} C" not in plain and "deleted" not in plain.get(f"E2E Req {RUN} A", {}),
+          and f"E2E Req {RUN} C" not in plain and f"E2E Req {RUN} C" not in whole and "deleted" not in plain.get(f"E2E Req {RUN} A", {}),
           {k: c.get(k) for k in ("id", "deleted")})
 
     bravo = commander_id(names["Bravo"]) or 0

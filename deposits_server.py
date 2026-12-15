@@ -356,7 +356,9 @@ def _name_of(row):
 
 def _download_entry(deposit):
     """One deposit as the download sends it; "deleted": true only on a deleted one."""
-    depleted_by = deposit.depleted_by if deposit.depleted else None
+    # A deleted duplicate's mark would land on the plugin's bookmark of the kept one.
+    depleted = bool(deposit.depleted) and deposit.deleted_time is None
+    depleted_by = deposit.depleted_by if depleted else None
 
     entry = {
         'id': deposit.id,
@@ -372,8 +374,8 @@ def _download_entry(deposit):
         'rigs': deposit.rigs,
         'density': _name_of(deposit.density),
         'amount': _name_of(deposit.amount),
-        'depleted': bool(deposit.depleted),
-        'depleted_at': _iso(deposit.depleted_time),
+        'depleted': depleted,
+        'depleted_at': _iso(deposit.depleted_time) if depleted else None,
         'mined_again_at': _iso(deposit.mined_again_time),
         'marked_at': _iso(deposit.marked_time),
         'terrain': _name_of(deposit.terrain),
@@ -388,17 +390,26 @@ def _download_entry(deposit):
     return entry
 
 
-def changes(session, after, deleted=False):
+# Commander id -> (`after` of the next page, highest rev at the start) of their full download
+# (`after` 0). Its pages leave the deposits deleted before that out. Any other `after` is not its
+# next page: another PC of theirs. Not kept over a restart: the pages left then list them.
+_full = {}
+
+
+def changes(session, commander_id, after, deleted=False):
     """Deposits with rev > `after`, oldest change first, at most PAGE
     -> (rev to ask from next, list, more).
     `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev;
     listed with "deleted": true only when `deleted` (the request's "features" has "deleted"),
-    else left out.
+    else left out; a full download leaves them out, too (_full).
     Details: docs/code.md#deposits_server
     """
     top = deposits_util.top_rev(session)
-    if after > top:
-        after = 0
+    next_page, full_to = _full.get(commander_id, (None, 0))
+    if after == 0 or after > top:
+        after, full_to = 0, top
+    elif after != next_page:
+        full_to = 0
 
     Deposit = deposits_orm.Deposit
     relations = (Deposit.system, Deposit.body, Deposit.material, Deposit.density,
@@ -412,8 +423,11 @@ def changes(session, after, deleted=False):
                  .limit(PAGE))
     rows = session.scalars(statement).all()
 
-    out = [_download_entry(d) for d in rows if d.deleted_time is None or deleted]
+    out = [_download_entry(d) for d in rows
+           if d.deleted_time is None or (deleted and d.rev > full_to)]
     last = rows[-1].rev if rows else after
+    if full_to:
+        _full[commander_id] = (last, full_to)
 
     return last, out, last < top
 
@@ -770,7 +784,7 @@ def submit(data: dict):
         if after is None:
             answer['rev'] = deposits_util.top_rev(session)
         else:
-            rev, page, more = changes(session, after, with_deleted)
+            rev, page, more = changes(session, commander.id, after, with_deleted)
             answer.update(rev=rev, more=more, deposits=page)
 
             if page:

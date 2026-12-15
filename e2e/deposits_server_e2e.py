@@ -432,8 +432,42 @@ def admin_invite_checks(first_env, admin_port):
 
     plain = visit("/login").text
     _, main = enter("", password, main_key)
-    for name in ("E2E Ada", "E2E Bea", "E2E Cy"):
+    for name in ("E2E Ada", "E2E Bea"):
         visit("/commanders", main, {"name": name})
+
+    def added(data):
+        page = visit("/commanders", main, data)
+        found = re.search(r"<code>https://manage\.example(/key/[\w-]{43})</code>", page.text)
+        return page, found and found[1]
+
+    def badge(name):
+        return re.search(re.escape(name) + r'</b><span class="badge[^"]*">([^<]*)<', visit("/commanders", main).text)[1]
+
+    full, cy_link = added({"name": "E2E Cy", "rights": "full", "trial": "14"})
+    trial, _ = added({"name": "E2E Tia", "rights": "trial", "trial": "14"})
+    wrong = [added({"name": "E2E Nix", **data})[0].status_code for data in
+             ({"rights": "trial"}, {"rights": "trial", "trial": "5"}, {"rights": "admin", "trial": "14"})]
+    twice, second = added({"name": "E2E Cy", "rights": "full"})
+    rows = db("SELECT name, access_key, trial_until IS NOT NULL FROM commander WHERE name IN ('E2E Cy', 'E2E Tia', 'E2E Nix') ORDER BY name")
+    first_cy = rows[0][1]
+    check("31 add: a one-time link, no key on the page; Full member with the trial's date still sent: no trial; Trial without or with a wrong date, made-up rights: 400, not added; a second time: exists already, no link",
+          cy_link and [(n, t) for n, _, t in rows] == [("E2E Cy", 0), ("E2E Tia", 1)] and wrong == [400] * 3
+          and "Upload only for now" in trial.text and "Upload only for now" not in full.text and "E2E Cy exists already." in twice.text and not second
+          and not any(re.search(r"[0-9a-f]{64}", p.text) for p in (full, trial, twice)), f"{wrong}, {[r[2] for r in rows]}")
+    new_link = f"/commanders/{cid('E2E Cy')}/link"
+    waits = [badge("E2E Cy"), "E2E Cy" in visit("/commanders?role=waiting", main).text]
+    newer = re.search(r"(/key/[\w-]{43})</code>", visit(new_link, main, {}).text)[1]
+    old_gone = visit(cy_link, None, {}).status_code
+    db("UPDATE setting SET value = substr(value, 1, 65) || '2026-01-01T00:00:00' WHERE name = ?", f"key_link_{cid('E2E Cy')}")
+    late = badge("E2E Cy")
+    newest = re.search(r"(/key/[\w-]{43})</code>", visit(new_link, main, {}).text)[1]
+    shown = visit(newest, None, {}).text
+    after = [badge("E2E Cy"), "<b>E2E Cy</b>" in visit("/commanders?role=waiting", main).text]
+    none_left = visit(new_link, main, {}).text
+    links += [p[5:] for p in (cy_link, newer, newest)]
+    check("31 card: LINK NOT OPENED and its filter, LINK EXPIRED, ACTIVE once opened; New link: the same key, the link before dead; none after it was opened",
+          waits == ["LINK NOT OPENED", True] and old_gone == 404 and late == "LINK EXPIRED" and f"<code>{first_cy}</code>" in shown
+          and after == ["ACTIVE", False] and "No new link" in none_left and "/key/" not in none_left, f"{waits}, {old_gone}, {late}, {after}")
     before = visit(f"/commanders/{cid('E2E Ada')}/invite", main, {}).status_code
     for name in ("E2E Ada", "E2E Bea"):
         visit(f"/commanders/{cid(name)}/role", main, {"role": "admin"})
@@ -568,10 +602,10 @@ def admin_invite_checks(first_env, admin_port):
     keys_of = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')"))
     cy, shown_bea = f"/commanders/{cid('E2E Cy')}/key", visit(f"/commanders/{cid('E2E Bea')}/key", main, {}).text
     shown_cy, by_link, no_login = visit(cy, ada, {}).text, visit(cy, main), visit(cy, None, {})
-    check("31 show key: an invited admin sees a user's key, the main login an admin's too; same key as before; not by GET, not without a login",
-          keys_of["E2E Cy"] in shown_cy and keys_of["E2E Bea"] in shown_bea and cy in home
+    check("31 admin page at its own address: the key page shows no key, a user's nor an admin's; keys unchanged; not by GET, not without a login",
+          "/new-key" in shown_cy and "/new-key" in shown_bea and cy in home
           and by_link.status_code == 405 and no_login.status_code == 303
-          and not any(k in by_link.text + no_login.text + home for k in keys_of.values())
+          and not any(k in shown_cy + shown_bea + by_link.text + no_login.text + home for k in keys_of.values())
           and dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')")) == keys_of,
           f"GET {by_link.status_code}, no login {no_login.status_code}")
 
@@ -592,7 +626,7 @@ def admin_invite_checks(first_env, admin_port):
     cy_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
     key_path = re.search(r"<code>https://manage\.example(/key/[\w-]{43})</code>", made)[1]
     answers = [send(k).status_code for k in (old_cy, old_token, cy_key)]
-    check("31 new key: offered only where the key is shown; refused without a login, by GET, without or with a wrong start of the old key, for an admin by an invited one",
+    check("31 new key: not offered on the card itself; refused without a login, by GET, without or with a wrong start of the old key, for an admin by an invited one",
           "/new-key" in shown_cy and "/new-key" not in home and refused == [303, 405, 422, 403]
           and "replaced already" in made_up and "/key/" not in made_up and kept, f"{refused}")
     check("31 new key: the admin gets a link, not the key; old key and its upload token 401 at once, the new one 200; sent twice: no second one",
@@ -603,7 +637,7 @@ def admin_invite_checks(first_env, admin_port):
         if change:
             db(f"UPDATE setting SET value = substr(value, 1, 65) || strftime('%Y-%m-%dT%H:%M:%S', 'now', ?) "
                f"WHERE name = 'key_link_{cid('E2E Cy')}'", change)
-        return db("SELECT (julianday(substr(value, 66)) - julianday('now')) * 24, value FROM setting WHERE name LIKE 'key_link_%'")
+        return db("SELECT (julianday(substr(value, 66)) - julianday('now')) * 24, value FROM setting WHERE name = ?", f"key_link_{cid('E2E Cy')}")
 
     hours, stored = key_row()[0]
     previews = [visit(key_path) for _ in range(3)]
@@ -678,12 +712,12 @@ def admin_invite_checks(first_env, admin_port):
     stop_server(proc)
 
     said = log_text("invite.log")
-    secret = [word, word_b, word_d, key_d, waiting, password, main_key, key, key_b, new_key, newer_key, good, old_cy, cy_key, second_key, third_key, old_token, *links]
+    secret = [word, word_b, word_d, key_d, waiting, password, main_key, key, key_b, new_key, newer_key, good, old_cy, cy_key, first_cy, second_key, third_key, old_token, *links]
     check("31 log: who changed what (invited admin by name), links made and used; no password, key, code or link",
           "admin 'E2E Ada': commander 'E2E Cy' disabled" in said and "admin: one-time link for the admin login of 'E2E Ada' made" in said
           and "admin 'E2E Ada': one-time link used from 203.0.113.5" in said and "admin 'E2E Ada': login from 203.0.113.5" in said
           and "admin 'E2E Ada': new access key for commander 'E2E Cy', with a one-time link" in said
-          and said.count("access key of commander 'E2E Cy' opened by its one-time link from 203.0.113.5") == 1
+          and said.count("access key of commander 'E2E Cy' opened by its one-time link from 203.0.113.5") == 2
           and "Traceback" not in said and not any(s in said for s in secret), [s[:4] for s in secret if s in said])
 
 
@@ -788,6 +822,77 @@ def migration_checks(first_env, admin_port):
     moved = {**env, "DEPOSITS_DB": os.path.join(folder, files[0]), "PORT": str(free_port())}
     code, text = cli("upgrade", env=moved)
     check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.0.0" in text, text.strip()[-200:])
+
+
+def download_checks(first_env, admin_port):
+    """35. Deleted deposits in the download; the key page with the admin page on 127.0.0.1. Own db, 7 per page."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Down-" + "q7Lw3Nc9Xs"
+    env = {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(OUT, "download", "ed_deposits.db"), "PAGE": "7"}
+    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
+        env.pop(name, None)
+    os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
+    _, base = start_server(EXAMPLE, env, "download.log")
+    wait_for(lambda: log_text("download.log").count("admin UI on"), 10)
+    key = re.search(r"[0-9a-f]{64}", cli("add", "Ada", env=env)[1])[0]
+    mark = {"depleted": True, "depleted_at": f"{datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3):%Y-%m-%dT%H:%M:%SZ}"}
+    requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        entry(f"D {n}", float(n), 5.0, **(mark if n in (2, 3, 9) else {})) for n in range(1, 21)]})
+
+    def delete(*which, rev=None):
+        with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+            for n in which:
+                conn.execute("UPDATE deposit SET deleted_time = '2026-12-14 22:00:00.000000', rev = coalesce(?, rev) WHERE latitude = ?", (rev, n))
+
+    def page(after, features=("deleted",)):
+        return requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [], "after": after, "features": list(features)}).json()
+
+    def pages(after, between=None, **kind):
+        got = []
+        while True:
+            answer = page(after, **kind)
+            got += answer["deposits"]
+            if not answer["more"]:
+                return {int(d["latitude"]): d for d in got}
+            after = answer["rev"]
+            if between:
+                between = between()
+    delete(2, 9, 17)
+    live = set(range(1, 21)) - {2, 9, 17}
+    full = pages(0)
+    check("35 full download, 3 pages: no deleted deposit on any of them; a live one keeps its Depleted mark",
+          set(full) == live and not any("deleted" in d for d in full.values()) and full[3]["depleted"] is True, sorted(full))
+    delta = pages(1)
+    gone = [delta.get(n, {}) for n in (2, 9, 17)]
+    check("35 later download: the deleted ones with deleted true and without their Depleted mark (it would land on the kept duplicate)",
+          set(delta) == set(range(2, 21)) and all(d.get("deleted") is True and d["depleted"] is False and d["depleted_at"] is None
+                                                  and d["depleted_by"] is None for d in gone) and delta[3]["depleted"] is True,
+          [(d.get("deleted"), d.get("depleted"), d.get("depleted_at")) for d in gone])
+    during = pages(0, between=lambda: delete(12, rev=21))
+    check("35 deleted while a full download runs: that one is listed, those from before are not; plugin without the feature gets none",
+          set(during) - {12} == live - {12} and during[12].get("deleted") is True and set(pages(1, features=())) == live - {1, 12}, sorted(during))
+    second = {}
+    def other_pc():
+        second.update(pages(1))
+    pages(0, between=other_pc)
+    page(0)                                                  # a full download given up after its first page
+    check("35 second PC of the same commander, while the first runs a full download or gave one up: gets every deleted one",
+          all({2, 9, 12, 17} <= {n for n, d in got.items() if d.get("deleted")} for got in (second, pages(1))), sorted(second))
+    check("35 after above the highest rev (db replaced): a full download", not any("deleted" in d for d in pages(999).values()))
+
+    _, auth = admin_login(admin, password)
+    origin = {"Sec-Fetch-Site": "same-origin"}
+    def press(path, **data):
+        return requests.post(admin + path, data=data, auth=auth, headers=origin, timeout=10).text
+    added = re.search(r"<code>([0-9a-f]{64})</code>", press("/commanders", name="Bob", rights="full"))[1]
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn:
+        bob = conn.execute("SELECT id FROM commander WHERE name = 'Bob'").fetchone()[0]
+    again = press(f"/commanders/{bob}/key")
+    other = re.search(r"<code>([0-9a-f]{64})</code>", press(f"/commanders/{bob}/new-key", old=added[:8]))[1]
+    works = [requests.post(base + "/submit", timeout=10, json={"access_key": k, "deposits": []}).status_code for k in (added, other)]
+    home = requests.get(admin + "/commanders", auth=auth, timeout=10).text
+    check("35 admin page on 127.0.0.1 (nobody else could open a link): add, show and new key give the key itself, no link, card ACTIVE",
+          f"<code>{added}</code>" in again and works == [401, 200] and "/key/" not in again and "LINK" not in home
+          and "Add and show key" in home and other not in home, works)
 
 
 def deposits_filter_checks(first_env, admin_port):
@@ -2122,7 +2227,7 @@ def main():
     cross = requests.post(admin + "/commanders", data={"name": "Mallory"}, auth=auth, timeout=5, allow_redirects=False,
                           headers={"Origin": admin, "Sec-Fetch-Site": "cross-site"})
     check("26 browser form POST (Origin null, Sec-Fetch-Site same-origin): accepted; Sec-Fetch-Site cross-site: 403",
-          browser_like.status_code == 200 and "Browser Ann added" in browser_like.text and cross.status_code == 403,
+          browser_like.status_code == 200 and "Access key of Browser Ann" in browser_like.text and cross.status_code == 403,
           f"{browser_like.status_code}, {cross.status_code}")
     check("26 Referrer-Policy same-origin (no-referrer would make browsers send Origin: null)",
           home.headers.get("Referrer-Policy") == "same-origin", home.headers.get("Referrer-Policy"))
@@ -2434,6 +2539,7 @@ def main():
     return_checks(first_env)
     migration_checks(first_env, admin_port)
     deposits_filter_checks(first_env, admin_port)
+    download_checks(first_env, admin_port)
 
     # 20. Fuzz: 110 requests with mutated entries (Frank's key), 100 junk bodies before the key check.
     rng = random.Random(20261213)

@@ -67,8 +67,9 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_state(deposit)` | the values whose change raises `rev` (system address and journal body id included) |
 | `_address(deposit)` | the deposit's system address, or None |
 | `_journal_id(deposit)` | the deposit's journal body id, or None |
-| `changes(session, after, deleted)` | download page: rows with `rev > after`, at most `PAGE` |
-| `_download_entry(deposit)` | one deposit as the download sends it |
+| `changes(session, commander_id, after, deleted)` | download page: rows with `rev > after`, at most `PAGE`; deleted ones only with `deleted`, and in a full download only those deleted since it began |
+| `_full` | commander id -> (`after` of the next page, highest rev at the start) of their full download (`after` 0 or above the highest rev); its later pages look like any other download, so this keeps the deleted ones out of them. Gone after a restart |
+| `_download_entry(deposit)` | one deposit as the download sends it; a deleted one without its Depleted mark, which the plugin would put on its bookmark of the kept duplicate |
 | `_number(value)` | int or finite float, not bool |
 | `_integer(value, top)` | int in 0..top, not bool |
 | `_name(value)` | 1..64 characters, no control characters, not `.` or `..` |
@@ -94,6 +95,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_b64(data)` | base64url without padding |
 | `add_commander(session, name, ...)` | new commander with a 64-hex key; a deleted one comes back with a new key |
 | `new_key(session, commander)` | another access key; the old one, its upload token and an unused key link end |
+| `drop_key_link(session, commander)`, `unopened_links(session)` | end an unused key link; {commander id: end} of all of them |
 | `make_key_link(session, commander, now)`, `key_link(session, token, now)` | one-time link to the access key, `KEY_LINK_H` hours: setting `key_link_<commander id>` holds the token's sha256 and the end |
 | `delete_commander(session, commander, now)` | key replaced, tokens removed, hidden; deposits keep the name |
 | `on_trial(commander, now)` | True while the commander may upload but not download |
@@ -130,11 +132,16 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_main_login()`, `_may_change(commander)` | 403 unless the main login sends the request; the second only for commanders with role admin |
 | `_log(message)` | INFO line of a change with the invited admin's name |
 | `home()` | GET /: status cards, backups |
-| `commanders_page(role)` | GET /commanders: add form, one card per commander; `?role=admin` or `user` |
-| `_role_filter(commanders, role)` | links All / Admins / Users |
+| `commanders_page(role)` | GET /commanders; `?role=admin`, `user` or `waiting` (key link not opened) |
+| `_crew_page(here_only, box, role)` | the commanders page with a box on top: the invite form, or the answer to a button |
+| `_invite_box(here_only, name, error)` | form for a new commander: name, `rights` (`full` / `trial`), `trial` |
+| `_here_only(request)` | admin page open under 127.0.0.1 / localhost: a link made there opens for nobody else |
+| `_hand_over(request, session, commander, note)` | box with a new one-time link to the key; with `_here_only` the key itself |
+| `_role_filter(commanders, waiting, role)` | links All / Admins / Users / Link not opened |
 | `find(q, commander, state, since, medal)` | GET /deposits: search, grouped by system |
-| `add_commander(name, trial)` | POST /commanders: add, show the key |
-| `show_key(id)` | POST /commanders/{id}/key: the key again; an admin's only for the main login |
+| `add_commander(name, trial, rights)` | POST /commanders: add, hand over the key. `rights` `full` ignores `trial` (the form sends it anyway); `trial` without a date: 400; without `rights` `trial` counts |
+| `show_key(id)` | POST /commanders/{id}/key: folded *New key...*; with `_here_only` also the key; an admin's only for the main login |
+| `new_link(id)` | POST /commanders/{id}/link: another link to the same key while nobody opened the last one |
 | `new_key(id, old)` | POST /commanders/{id}/new-key: another key and a one-time link to it, the old one and its upload token end; `old` = first 8 characters of the key to replace, so a double click or a reload makes no second one |
 | `key_page(token)`, `use_key_link(token)` | GET / POST /key/{token}: page behind the link, needs no session. GET shows no key; its script sends the POST, which uses the link up and shows the key. A chat preview runs no script |
 | `_once(who, more)` | the warning above every new one-time link |

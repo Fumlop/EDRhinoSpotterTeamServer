@@ -20,8 +20,9 @@ FastAPI, Uvicorn, SQLAlchemy.
    there (12+ characters) and restart the server.
    A server without a screen (VPS, Pi): run `ssh -L 9001:127.0.0.1:9001 USER@SERVER` on your own
    PC, keep it open, and open the same address there.
-4. **Add your commanders.** Under Commanders type a name and press
-   *Add and show key*. Send the key to that commander privately.
+4. **Add your commanders.** Under Commanders type a name, pick what they may do and press
+   *Add and show key*. Send the key to that commander privately. With the admin page at an address
+   of its own the button is *Create one-time link*: send the link instead.
 5. **Make it reachable over https** (see [Reach it from the internet](#reach-it-from-the-internet)).
 6. **Each commander** enters the server URL and their key in
    EDMC > File > Settings > RhinoSpotter. That is all on their side.
@@ -38,21 +39,23 @@ deposits and commanders, newest upload, database size, backups, *Back up now*.
 
 ![Commanders](docs/admin-commanders.png)
 
-**Commanders**: one card per commander; *All*, *Admins*, *Users* filter the list.
+**Commanders**: *Invite a commander* on top, then one card per commander; *All*, *Admins*, *Users* and,
+while there are any, *Link not opened* filter the list.
 Only the main login can disable or delete an admin, or change a role.
 
 | Button | What happens |
 |---|---|
-| Add and show key | New commander with a key. *Team download* picks when they start receiving (below). |
-| show (behind the key) | Their key again, when they lost it. The log names who looked. Keys of admins: main login only. |
-| New key... (under the shown key) | Opens the question; *Replace the key* makes a new key and gives you a one-time link (24 h, *Copy* button) to send. Opened in a browser it shows the key once, with `TEAM_URL` from `.env` also the server address, each with a *Copy* button, and is dead; the preview of a chat does not use it up. The old key stops at once: the commander uploads and receives nothing until the new one is in their RhinoSpotter. Link opened by someone else, or lost: *New key...* again. |
+| Create one-time link | New commander: *Full member*, or *Trial: upload only* (below). You get a one-time link (24 h, *Copy* button) to send; it is shown only then, and you never see the key. Opened in a browser it shows the key once, with `TEAM_URL` from `.env` also the server address, each with a *Copy* button, and is dead; the preview of a chat does not use it up. The card says LINK NOT OPENED until they open it. |
+| New link | While the link is not opened, or is too old: another one to the same key; the one before is dead. |
+| New key link... | Key lost, or seen by someone else: *New key...*, then *Replace the key* makes a new key and a link to it. The old key stops at once: the commander uploads and receives nothing until the new one is in their RhinoSpotter. Admins: main login only. |
+| Add and show key, show | In place of the links when the admin page is open on `127.0.0.1` / `localhost`, also through an SSH tunnel: nobody else could open a link made there, so you see the key and send it yourself. The log names who looked. |
 | Disable / Enable | Disable stops their key at once (uploads refused). Their deposits stay for the team. Enable brings the same key back. |
 | Make admin / Make user | An admin can get a login for this page (*Login link*, see below); uploads and downloads are the same. |
 | Delete... | Type the name to confirm. The key stops for good and the commander leaves the list. Their deposits stay, with their name. Adding the name again gives a new key. |
 | Allow download now | Ends a trial (below). |
 
-**Trial: upload only.** For a commander you do not know yet, set
-*Team download* to *after 3 / 7 / 14 / 30 / 90 days* or *when I allow it*.
+**Trial: upload only.** For a commander you do not know yet, choose it under
+*What may they do?*, with *after 3 / 7 / 14 / 30 / 90 days* or *when I allow it*.
 During the trial their uploads are stored and the team receives them, but
 they receive nothing. When the date passes, or you press *Allow download now*,
 their RhinoSpotter downloads every team deposit by itself at their next EDMC
@@ -290,7 +293,9 @@ answer, gzip-compressed. Nothing changed: one small request per commander per
 Each entry carries `id` (the server's row id), `spotted_by`, `terrain`, and
 `depleted_by` while the Depleted mark is on. A request with
 `"features": ["deleted"]` (plugin 8.1.0) also gets deleted deposits, with
-`"deleted": true`; without it they are left out.
+`"deleted": true`; without it they are left out. A full download (`"after": 0`: new
+server URL, new key) leaves out those deleted before it began, on every page. A
+deleted deposit is sent without a Depleted mark.
 
 ## Porting your own data into this server
 

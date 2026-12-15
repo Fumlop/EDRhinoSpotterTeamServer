@@ -300,7 +300,8 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     from the test's own RFC 6238 code, checked against the RFC's test value. Session time cut to
     4 s in one server for the expiry.
 31. Further admins by one-time link, proxy played as in 30: link page, wrong entries, 6 uses at once,
-    mixed-up logins, rights of an invited admin, the access key shown again (who may, not by GET), replaced (old key or its
+    mixed-up logins, rights of an invited admin, a new commander (key shown instead of a link, Full member made a
+    trial or a trial a full member, badge and filter of an unopened link), the key page (shows a key, opens by GET), key replaced (old key or its
     upload token still works, made by a double click or a reload, for an admin by an invited one), the
     one-time link to it (burnt by a chat preview, opened twice, too old, after a newer key, after delete
     and add, from another site), disable by command line, new and expired links (time
@@ -316,6 +317,13 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     damaged or booby-trapped file (trigger) is kept; a wrong file uses the link up; two uploads at
     once both stored; the sender's file name is used as a path; the running db is touched; the link
     is in the log; the file cannot be upgraded. Not covered: nginx's own size limit.
+35. Deleted deposits in the download, own server and db, 7 per page. Ways it can fail: a full download lists them
+    (on its first page, or on a later one, whose `after` looks like any other); a later download does not, so the
+    plugins keep them; one deleted while a full download runs is lost; a second PC of the same commander gets no
+    deleted ones while the first runs a full download; the Depleted mark of a deleted duplicate is sent
+    and lands on the kept deposit in the plugin. Also: admin page on 127.0.0.1, where a link would open for nobody else:
+    the key has to be shown, the card must not wait for a link. Not covered: a server restart during a full download
+    (the pages left then list the deleted ones).
 34. Filters of the Deposits page, own server and db. Ways it can fail: a deleted deposit listed as
     active or depleted; a mark without a time left out; the first day of *From* left out; the date
     compared with the upload for depleted ones; the filter lost after a delete; *Delete all* (every

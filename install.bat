@@ -15,7 +15,7 @@ rem Redirect first: a password ending in a digit before ">>" would be read as a 
 >> .env echo ADMIN_PASSWORD=%NEW_PASSWORD%
 echo Created .env from example.env with an admin password - change port or limits there if needed.
 :envdone
-.venv\Scripts\python.exe -c "import deposits_orm, sys; sys.exit(0 if deposits_orm.missing_columns() == [] else 1)" 2>nul && (echo Database up to date.& goto next)
+.venv\Scripts\python.exe -c "import deposits_orm, sys; sys.exit(0 if deposits_orm.pending_upgrade() == [] else 1)" 2>nul && (echo Database up to date.& goto next)
 .venv\Scripts\python.exe -c "import deposits_orm, sqlalchemy, sys; sys.exit(0 if sqlalchemy.inspect(deposits_orm.engine).get_table_names() else 1)" 2>nul && (.venv\Scripts\python.exe deposits_cli.py upgrade & goto next)
 .venv\Scripts\python.exe deposits_cli.py init
 :next

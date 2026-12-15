@@ -240,9 +240,24 @@ def new_key(session, commander):
     statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
     session.execute(statement)
 
+    drop_key_link(session, commander)
+
+
+def drop_key_link(session, commander):
+    """End the key link of `commander` nobody opened yet."""
     Setting = deposits_orm.Setting
     statement = sa.delete(Setting).where(Setting.name == f'{KEY_LINK}{commander.id}')
     session.execute(statement)
+
+
+def unopened_links(session):
+    """{commander id: end (naive UTC)} of the key links nobody opened, those past their end too."""
+    Setting = deposits_orm.Setting
+    statement = sa.select(Setting).where(Setting.name.startswith(KEY_LINK, autoescape=True))
+
+    return {int(row.name.removeprefix(KEY_LINK)):
+            datetime.datetime.fromisoformat(row.value.split()[1])
+            for row in session.scalars(statement)}
 
 
 def make_key_link(session, commander, now):

@@ -1,11 +1,11 @@
-// E2E: the new key and its one-time link in a real browser (headless Edge, mouse clicks over CDP).
+// E2E: a new commander, a new key and their one-time links in a real browser (headless Edge, mouse clicks over CDP).
 //
 //     node e2e/new_key_browser.mjs        (Node 22+, .venv, Microsoft Edge)
 //
 // Own server and db in e2e/out/new_key_browser/; report.txt and screenshots there. Exit 1 on FAIL.
 // Ways it can fail: one wrong click replaces a key; the CSP blocks the scripts; the copy button copies
 // nothing or something else; the link shows no key, needs a click, or still opens the second time;
-// a chat preview uses it up. Not covered: other browsers, a phone, https.
+// a chat preview uses it up; the trial's date can be picked without Trial; two buttons out of place. Not covered: other browsers, a phone, https.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -43,8 +43,10 @@ const server = spawn(path.join(REPO, '.venv/Scripts/python.exe'),
     env: { ...process.env, DEPOSITS_ENV: path.join(OUT, 'run.env'), DEPOSITS_DB: path.join(OUT, 'run.db'), PID_FILE: path.join(OUT, 's.pid'),
       LOG_DIR: path.join(OUT, 'logs'), TEAMSERVER_RELEASES: 'http://127.0.0.1:9' } });
 const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', `--remote-debugging-port=${cdp}`, `--user-data-dir=${path.join(OUT, 'profile')}`,
-  '--window-size=1280,800', 'about:blank'], { stdio: 'ignore' });
+  '--window-size=2200,800', '--host-resolver-rules=MAP manage.test 127.0.0.1', 'about:blank'], { stdio: 'ignore' });
 const admin = `http://127.0.0.1:${adminPort}`;
+// For the browser the admin page has an address of its own: under 127.0.0.1 it makes no links.
+const site = `http://manage.test:${adminPort}`;
 
 try {
   await until('server', async () => (await fetch(`${admin}/login`)).ok);
@@ -95,22 +97,41 @@ try {
     body: JSON.stringify({ access_key: key, deposits: [] }) })).status;
 
   const boss = await person();
-  await boss.go(`${admin}/login`);
+  await boss.go(`${site}/login`);
   await boss.run(`document.querySelector('input[type=password]').value = '${PASSWORD}'; document.querySelector('form').requestSubmit()`);
   await sleep(900);
-  await boss.go(`${admin}/commanders`);
+  await boss.go(`${site}/commanders`);
   await boss.run("document.querySelector('#new-name').value = 'Pilot'");
-  await boss.click('button', 'Add and show key');
-  const first = await boss.code();
-  await boss.go(`${admin}/commanders`);
+  const dates = () => boss.run("getComputedStyle(document.querySelector('select[name=trial]')).visibility");
+  const before = await dates();
+  await boss.click('b', 'Trial: upload only');
+  const picked = [await dates(), await boss.run("document.querySelector('[name=rights]:checked').value")];
+  await boss.shot('0-trial');
+  await boss.click('b', 'Full member');
+  check('0 the date of a trial can be picked only with Trial chosen', before === 'hidden' && picked.join() === 'visible,trial' && await dates() === 'hidden', picked.join());
+  await boss.click('button', 'Create one-time link');
+  const invite = await boss.code();
+  await boss.shot('0-link');
+  const badge = () => boss.run("document.querySelector('.card .badge').textContent");
+  const waits = await badge();
+  const newcomer = await person();
+  await newcomer.go(invite);
+  await sleep(500);
+  const first = await newcomer.code();
+  await boss.go(`${site}/commanders`);
+  check('0 new commander: a link, no key on the admin page; the card waits until they open it; their key works', /\/key\/[\w-]{43}$/.test(invite)
+    && waits === 'LINK NOT OPENED' && await badge() === 'ACTIVE' && await submit(first) === 200, waits);
   const onCard = await visible(boss, 'Replace the key') || (await boss.text()).includes('New key...');
   boss.clicks = 0;
-  await boss.click('button', 'show');
+  await boss.click('button', 'New key link...');
   const beforeOpen = await visible(boss, 'Replace the key');
   await boss.click('summary', 'New key...');
   await boss.shot('1-question');
-  check('1 nothing to replace a key on the card; under the shown key it is folded; the old key still works before the last click',
+  check('1 nothing to replace a key on the card; on the key page it is folded; the old key still works before the last click',
     !onCard && !beforeOpen && await visible(boss, 'Replace the key') && await submit(first) === 200);
+  check('1 wide window: the button is below the warning, at its left edge', await boss.run(`(() => {
+    const text = document.querySelector('details.del p').getBoundingClientRect(), button = document.querySelector('details.del button').getBoundingClientRect();
+    return button.top >= text.bottom && button.left === text.left; })()`));
   await boss.click('button', 'Replace the key');
   const link = await boss.code();
   await boss.shot('2-link');
@@ -120,7 +141,7 @@ try {
   await boss.click('button', 'Copy');
   check('3 Copy takes exactly the link and says Copied', await boss.run('window.taken') === link && await visible(boss, 'Copied'));
 
-  const preview = await (await fetch(link, { headers: { 'User-Agent': 'Discordbot/2.0' } })).text();
+  const preview = await (await fetch(link.replace(site, admin), { headers: { 'User-Agent': 'Discordbot/2.0' } })).text();
   const pilot = await person();
   await pilot.go(link);
   await sleep(500);
@@ -140,7 +161,7 @@ try {
   await other.shot('4-dead-link');
   check('6 opened again, by someone else and by the same person: not valid', ended.every(Boolean), ended.join());
   check('7 the browser blocked nothing (CSP)', blocked.length === 0, blocked.join(' | '));
-  await boss.go(`${admin}/deposits?state=depleted&since=2026-12-01`);
+  await boss.go(`${site}/deposits?state=depleted&since=2026-12-01`);
   await boss.shot('5-deposits');
 } catch (error) {
   check('harness ran to the end', false, error.message);

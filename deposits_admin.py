@@ -166,6 +166,7 @@ details.del summary { list-style: none; display: inline-flex; align-items: cente
 details.del summary::-webkit-details-marker { display: none; }
 details.del[open] { flex-basis: 100%; }
 details.del form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+details.del form p { flex-basis: 100%; }
 .panel { background: var(--panel); border: 1px solid var(--line); }
 .sys summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px;
   padding: 10px 16px; cursor: pointer;
@@ -189,6 +190,22 @@ tr.dim td { color: var(--dim); } td form { margin: 0; }
 .key code { display: block; padding: 12px 16px; background: var(--panel);
   border: 1px solid var(--accent); font-size: 15px; overflow-wrap: anywhere; }
 .copy { margin-top: 8px; }
+.box { display: flex; flex-direction: column; gap: 16px; padding: 20px 24px;
+  background: var(--panel); border: 1px solid var(--line); }
+.box.hot { border-color: var(--accent); } .box > button { align-self: flex-start; }
+.box .key { display: flex; flex-wrap: wrap; gap: 8px; } .box .copy { margin: 0; }
+.box .key code { flex: 1 1 300px; min-width: 0; padding: 8px 12px; background: var(--bg); }
+.box label > b, legend { display: block; margin-bottom: 6px; font-weight: 600; }
+.box input[name=name] { width: 340px; }
+.choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px;
+  margin: 0; padding: 0; border: 0; }
+.choice label { display: grid; grid-template-columns: 20px 1fr; gap: 0 10px; padding: 12px 14px;
+  border: 1px solid var(--edge); background: var(--bg); cursor: pointer; }
+.choice label:has(> input:checked) { border-color: var(--accent); }
+.choice label:not(:has(> input:checked)) select { visibility: hidden; }
+.choice input { min-height: 0; margin: 3px 0 0; align-self: start; accent-color: var(--accent); }
+.choice span { grid-column: 2; color: var(--dim); }
+.choice select { min-height: 30px; padding: 0 6px; }
 .once { padding: 12px 16px; border: 1px solid var(--accent); background: var(--warnbg);
   color: var(--accent); font-size: 16px; font-weight: 600; }
 p { margin: 0; }
@@ -477,13 +494,16 @@ def _login_state(login, now):
     return f'one-time link open until {_when(login.invite_until)}'
 
 
-def _commander_card(c, spotted, now, login=None):
-    """One commander card on the commanders page: badge, key start, role, actions."""
+def _commander_card(c, spotted, now, login, link_end, here_only):
+    """One commander card on the commanders page: badge, role, actions. `link_end`: end of a key
+    link nobody opened yet, or None. `here_only`: admin page open on this PC only (_hand_over)."""
     on = c.active
     trial = deposits_util.on_trial(c, now)
 
     if not on:
         badge = ('DISABLED', ' off')
+    elif link_end:
+        badge = ('LINK NOT OPENED' if now <= link_end else 'LINK EXPIRED', ' off')
     elif trial:
         badge = ('TRIAL', ' trial')
     else:
@@ -508,6 +528,11 @@ def _commander_card(c, spotted, now, login=None):
     main = _admin.get() == ''
     state = f'<div class="dim">{_login_state(login, now)}</div>' if is_admin else ''
 
+    waiting = ''
+    if link_end and now <= link_end:
+        hours = math.ceil((link_end - now).total_seconds() / 3600)
+        waiting = f'<div class="dim">one-time link valid for {hours} h</div>'
+
     link = ''
     if main and is_admin and on:
         link = (f'<form method="post" action="/commanders/{c.id}/invite"><button class="ghost">'
@@ -519,10 +544,19 @@ def _commander_card(c, spotted, now, login=None):
 
     # Only the main login changes admins and roles, and sees admins' keys.
     change = ''
-    show = ''
+    key = ''
+    key_link = ''
     if main or not is_admin:
-        show = (f' <form class="inline" method="post" action="/commanders/{c.id}/key">'
-                f'<button class="link">show</button></form>')
+        if here_only:
+            key = (f'key <code>{_e(c.access_key[:4])}...</code> <form class="inline" method="post" '
+                   f'action="/commanders/{c.id}/key"><button class="link">show</button></form> · ')
+        elif link_end and on:
+            key_link = (f'<form method="post" action="/commanders/{c.id}/link">'
+                        f'<button class="ghost">New link</button></form>')
+        elif on:
+            key_link = (f'<form method="post" action="/commanders/{c.id}/key">'
+                        f'<button>New key link...</button></form>')
+
         change = (f'<form method="post" action="/commanders/{c.id}/active">'
                   f'<input type="hidden" name="active" value="{0 if on else 1}">'
                   f'<button>{"Disable" if on else "Enable"}</button></form>'
@@ -532,10 +566,9 @@ def _commander_card(c, spotted, now, login=None):
 
     return (f'<div class="card"><div class="head"><b>{_e(c.name)}</b>'
             f'<span class="badge{badge[1]}">{badge[0]}</span></div>'
-            f'<div class="mono dim">key <code>{_e(c.access_key[:4])}...</code>{show} · '
-            f'{_e(c.role.name)} · '
-            f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{until}'
-            f'{state}<div class="acts">{allow}{link}{change}</div></div>')
+            f'<div class="mono dim">{key}{_e(c.role.name)} · '
+            f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{waiting}{until}'
+            f'{state}<div class="acts">{allow}{link}{key_link}{change}</div></div>')
 
 
 def _home_counts(session):
@@ -810,8 +843,9 @@ Undo a delete: restore one.</span></div>
 {migration}""", '/')
 
 
-def _role_filter(commanders, role):
-    """Links All / Admins / Users with their numbers; `role` ('', 'admin', 'user') marked."""
+def _role_filter(commanders, waiting, role):
+    """Links All / Admins / Users with their numbers; `role` ('', 'admin', 'user', 'waiting')
+    marked. Link not opened (`waiting`: commander ids) only when there are any."""
     links = []
     for value, label in (('', 'All'), ('admin', 'Admins'), ('user', 'Users')):
         count = sum(1 for c in commanders if value in ('', c.role.name))
@@ -819,42 +853,90 @@ def _role_filter(commanders, role):
         query = f'?role={value}' if value else ''
         links.append(f'<a href="/commanders{query}"{here}>{label} {count}</a>')
 
+    if waiting or role == 'waiting':
+        here = ' class="on" aria-current="page"' if role == 'waiting' else ''
+        links.append(f'<a href="/commanders?role=waiting"{here}>Link not opened {len(waiting)}</a>')
+
     return f'<div class="filter" aria-label="Show">{"".join(links)}</div>'
 
 
-@app.get('/commanders')
-def commanders_page(role: str = ''):
-    role = role if role in ('admin', 'user') else ''
+def _invite_box(here_only, name='', error=''):
+    """The form for a new commander; `name` and `error` after a refused one."""
+    trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
+    button = 'Add and show key' if here_only else 'Create one-time link'
+    if error:
+        error = f'<p class="bad">{_e(error)}</p>'
+
+    return f"""
+<form method="post" action="/commanders" class="box"><h2>Invite a commander</h2>{error}
+<label><b>CMDR name</b>
+<input id="new-name" name="name" maxlength="{MAX_NAME}" value="{_e(name)}" required></label>
+<fieldset class="choice"><legend>What may they do?</legend>
+<label><input type="radio" name="rights" value="full" checked><b>Full member</b>
+<span>Uploads their spots and receives the team's spots.</span></label>
+<label><input type="radio" name="rights" value="trial"><b>Trial: upload only</b>
+<span>Receives the team's spots later. <select name="trial" aria-label="Team's spots">
+{trial_options}<option value="open">when I allow it</option></select></span></label></fieldset>
+<button class="primary">{button}</button></form>"""
+
+
+def _crew_page(here_only, box, role=''):
+    """The commanders page with `box` on top of the list."""
     with deposits_orm.SessionFactory() as session:
         commanders, gone, spotted = _crew(session)
         statement = sa.select(deposits_orm.AdminLogin)
         logins = {row.commander_id: row for row in session.scalars(statement)}
+        links = deposits_util.unopened_links(session)
 
     active = sum(1 for c in commanders if c.active)
+    waiting = [c.id for c in commanders if c.active and c.id in links]
     now = _now()
 
-    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id))
-                    for c in commanders if role in ('', c.role.name))
+    listed = [c for c in commanders
+              if role in ('', c.role.name) or (role == 'waiting' and c.id in waiting)]
+    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id), links.get(c.id), here_only)
+                    for c in listed)
     if not cards:
-        none = 'None yet: add one above.'
-        if role == 'admin':
-            none = 'No admins yet: Make admin on a card.'
+        none = {'admin': 'No admins yet: Make admin on a card.',
+                'waiting': 'Every link was opened.'}.get(role, 'None yet: invite one above.')
         cards = f'<p class="dim">{none}</p>'
-    trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
     gone_text = f' · {gone} deleted' if gone else ''
 
-    return _page('Commanders', f"""
-<div class="bar">
-<span class="dim">{active} active · {len(commanders) - active} disabled{gone_text}</span>
-<form method="post" action="/commanders" class="acts">
-<label for="new-name" class="dim">New commander</label>
-<input id="new-name" name="name" maxlength="{MAX_NAME}" placeholder="CMDR name" required>
-<label for="trial" class="dim">Team download</label>
-<select id="trial" name="trial"><option value="">now</option>
-{trial_options}<option value="open">when I allow it</option></select>
-<button class="primary">Add and show key</button></form></div>
-{_role_filter(commanders, role)}
+    return _page('Commanders', f"""{box}
+<p class="dim">{active} active · {len(commanders) - active} disabled{gone_text}</p>
+{_role_filter(commanders, waiting, role)}
 <div class="cards crew">{cards}</div>""", '/commanders')
+
+
+@app.get('/commanders')
+def commanders_page(request: fastapi.Request, role: str = ''):
+    role = role if role in ('admin', 'user', 'waiting') else ''
+    here_only = _here_only(request)
+
+    return _crew_page(here_only, _invite_box(here_only), role)
+
+
+def _hand_over(request, session, commander, note=''):
+    """Box with a new one-time link to the access key. With the admin page open on this PC only
+    (_here_only) nobody else could open one: the key itself. The caller commits."""
+    name = _e(commander.name)
+    another = '<p><a href="/commanders">Invite another</a></p></section>'
+
+    if _here_only(request):
+        deposits_util.drop_key_link(session, commander)
+        return f"""<section class="box hot"><h2>Access key of {name}</h2>{note}
+<p>Send it to them privately; it goes into RhinoSpotter's Settings, Access Key.</p>
+{_copy(commander.access_key)}{another}"""
+
+    token = deposits_util.make_key_link(session, commander, _now())
+    address, _ = _link(request, f'/key/{token}')
+    shows = 'their access key and the server URL' if TEAM_URL else 'their access key'
+
+    return f"""<section class="box hot"><h2>Link for {name}</h2>{note}
+<p>Send it to them. It opens a page with {shows}.</p>
+{_copy(address)}
+{_once(commander.name, f' If you open it, it is used up. Valid for {deposits_util.KEY_LINK_H} '
+       'hours, shown only now.')}{another}"""
 
 
 def _trial_until(trial):
@@ -872,35 +954,37 @@ def _trial_until(trial):
 
 
 @app.post('/commanders')
-def add_commander(name: str = fastapi.Form(''), trial: str = fastapi.Form('')):
+def add_commander(request: fastapi.Request, name: str = fastapi.Form(''),
+                  trial: str = fastapi.Form(''), rights: str = fastapi.Form('')):
+    here_only = _here_only(request)
     name = name.strip()
     if not _name_ok(name):
-        return _page('Commander not added',
-                     f'<p class="bad">Name: 1 to {MAX_NAME} characters, no control characters.</p>')
+        error = f'Name: 1 to {MAX_NAME} characters, no control characters.'
+        return _crew_page(here_only, _invite_box(here_only, name[:MAX_NAME], error))
 
-    until = _trial_until(trial)
+    # The form sends the trial's date with Full member, too.
+    if rights not in ('', 'full', 'trial') or (rights == 'trial' and not trial):
+        raise fastapi.HTTPException(400)
+
+    until = None if rights == 'full' else _trial_until(trial)
+    note = ''
+    if until:
+        note = (f'<p class="warn">Upload only for now; team download '
+                f'{deposits_util.trial_end(until)}.</p>')
 
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         try:
             commander = deposits_util.add_commander(session, name, trial_until=until)
         except ValueError:
-            return _page('Commander not added', f'<p class="bad">{_e(name)} exists already.</p>')
+            error = f'{name} exists already.'
+            return _crew_page(here_only, _invite_box(here_only, name, error))
 
+        box = _hand_over(request, session, commander, note)
         session.commit()
 
     _log(f'commander {name!r} added{", upload only for now" if until else ""}')
 
-    trial_note = ''
-    if until:
-        trial_note = (f'<p class="warn">Upload only for now; team download '
-                      f'{deposits_util.trial_end(until)}.</p>')
-
-    return _page(f'{name} added', f"""
-<p>Access key. Send it to {_e(name)} privately; it goes into RhinoSpotter's
-Settings, Access Key:</p>
-{_copy(commander.access_key)}
-{trial_note}
-<p><a href="/commanders">Back to the commanders</a></p>""")
+    return _crew_page(here_only, box)
 
 
 def _copy(text):
@@ -939,23 +1023,49 @@ def set_active(commander_id: int, active: int = fastapi.Form(...)):
 
 # POST: the key stays out of the browser history and of links from other sites.
 @app.post('/commanders/{commander_id}/key')
-def show_key(commander_id: int):
+def show_key(request: fastapi.Request, commander_id: int):
+    here_only = _here_only(request)
     with deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
-    _log(f'access key of commander {commander.name!r} shown')
+    name = _e(commander.name)
+    title, shown = f'New key for {commander.name}', ''
+    if here_only:
+        _log(f'access key of commander {commander.name!r} shown')
+        title = f'Key of {commander.name}'
+        shown = (f"<p>Send it to {name} privately; it goes into RhinoSpotter's Settings, "
+                 f'Access Key:</p>{_copy(commander.access_key)}')
 
-    return _page(f'Key of {commander.name}', f"""
-<p>Send it to {_e(commander.name)} privately; it goes into RhinoSpotter's Settings, Access Key:</p>
-{_copy(commander.access_key)}
+    return _page(title, f"""{shown}
+<p>Key lost, or seen by someone else? Make a new one.</p>
 <details class="del"><summary>New key...</summary>
 <form method="post" action="/commanders/{commander_id}/new-key">
 <input type="hidden" name="old" value="{commander.access_key[:8]}">
-<p class="warn">The key above stops working at once; you get a one-time link to the new one.
-{_e(commander.name)} uploads and receives nothing until it is in their RhinoSpotter.</p>
+<p class="warn">The key {name} has now stops working at once. They upload and receive nothing
+until the new one is in their RhinoSpotter.</p>
 <button class="danger">Replace the key</button></form></details>
-<p><a href="/commanders">Back to the commanders</a></p>""")
+<p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
+
+
+# Same key: nobody has seen it yet.
+@app.post('/commanders/{commander_id}/link')
+def new_link(request: fastapi.Request, commander_id: int):
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+
+        if not commander.active or commander.id not in deposits_util.unopened_links(session):
+            error = f'No new link: {commander.name} opened the last one, or is disabled.'
+            return _crew_page(_here_only(request), f'<p class="bad">{_e(error)}</p>')
+
+        note = '<p class="dim">The link from before no longer works.</p>'
+        box = _hand_over(request, session, commander, note)
+        session.commit()
+
+    _log(f'new one-time link to the access key of commander {commander.name!r}')
+
+    return _crew_page(_here_only(request), box)
 
 
 # `old`: start of the key to replace. A double click or a reload of the answer page changes nothing.
@@ -967,24 +1077,18 @@ def new_key(request: fastapi.Request, commander_id: int, old: str = fastapi.Form
 
         if commander.access_key[:8] != old:
             return _page('No new key made', """
-<p>This key was replaced already. <i>show</i> on the card has the current one.</p>
-<p><a href="/commanders">Back to the commanders</a></p>""")
+<p>This key was replaced already. The commander's card has a button for another one.</p>
+<p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
 
         deposits_util.new_key(session, commander)
-        token = deposits_util.make_key_link(session, commander, _now())
+        box = _hand_over(request, session, commander, '<p>The old key no longer works.</p>')
         session.commit()
 
-    _log(f'new access key for commander {commander.name!r}, with a one-time link')
+    here_only = _here_only(request)
+    how = 'shown' if here_only else 'with a one-time link'
+    _log(f'new access key for commander {commander.name!r}, {how}')
 
-    address, here_only = _link(request, f'/key/{token}')
-
-    return _page(f'New key for {commander.name}', f"""
-{_once(commander.name, ' If you open it, it is used up.')}
-<p>The old key no longer works. Copy the link and send it to {_e(commander.name)}: it shows the new
-key once, within {deposits_util.KEY_LINK_H} hours.</p>
-{_copy(address)}
-{here_only}
-<p><a href="/commanders">Back to the commanders</a></p>""")
+    return _crew_page(here_only, box)
 
 
 def _key_link_ended():
@@ -1086,11 +1190,17 @@ def set_role(commander_id: int, role: str = fastapi.Form(...)):
     return _back('/commanders')
 
 
+def _here_only(request):
+    """Whether the admin page is open under an address of this PC: a link made there opens for
+    nobody else."""
+    return request.url.hostname in ('127.0.0.1', 'localhost', '::1')
+
+
 def _link(request, path):
     """(whole address of `path` as this admin page is open, HTML warning when that address works
     only on this PC)."""
     here_only = ''
-    if request.url.hostname in ('127.0.0.1', 'localhost', '::1'):
+    if _here_only(request):
         here_only = ('<p class="warn">This address works only on this PC. For someone else: '
                      'open the admin page at its own address and make the link there.</p>')
 

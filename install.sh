@@ -17,7 +17,7 @@ if [ ! -f .env ]; then
     echo "Created .env from example.env with an admin password - change port or limits there if needed."
 fi
 chmod +x run_server.sh
-if .venv/bin/python -c 'import deposits_orm, sys; sys.exit(0 if deposits_orm.missing_columns() == [] else 1)' 2>/dev/null; then
+if .venv/bin/python -c 'import deposits_orm, sys; sys.exit(0 if deposits_orm.pending_upgrade() == [] else 1)' 2>/dev/null; then
     echo "Database up to date."
 elif .venv/bin/python -c 'import deposits_orm, sqlalchemy, sys; sys.exit(0 if sqlalchemy.inspect(deposits_orm.engine).get_table_names() else 1)' 2>/dev/null; then
     .venv/bin/python deposits_cli.py upgrade
