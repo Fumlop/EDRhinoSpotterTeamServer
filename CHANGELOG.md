@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.1
+
+No database change.
+
+- Whitespace around the access key (a space or newline pasted along) is trimmed; before, the key was refused.
+- Refused key: a second log line with its length and whitespace count after the trim, never the key: `submit: refused key has 65 characters, 1 whitespace`. Access keys are 64 characters (old ones 32), upload tokens about 140; 65 and 1 = a space or line break inside the key.
+- Release check every 24 h (before: 7 days). `UPDATE_CHECK_DAYS` in `.env` still overrides it.
+- E2E: check 12 covers keys with whitespace around and inside, cut, wrong, empty and not a string. `deposits_server_e2e.py` 177/177.
+
 ## 1.6.0
 
 Run `upgrade` (the update does): it fills radii and removes duplicates once. [docs/MIGRATION.md](docs/MIGRATION.md#d-from-150-to-160), [docs/DEDUPE.md](docs/DEDUPE.md).

@@ -102,7 +102,7 @@ then copy `backups\` to another drive or a cloud folder.
 ## Updates
 
 The Control room shows when a newer release is out (checked at start and every
-7 days; also a WARNING in the server log). The server never updates itself.
+24 h; also a WARNING in the server log). The server never updates itself.
 
 **To update:** run `./update.sh` (Linux) or `update.bat` (Windows). It downloads
 the release, stops the server, backs up the database, copies the new files
@@ -143,7 +143,7 @@ needed stops the start with a message naming the key.
 | `TOKEN_DAYS` | 42 | Upload token lifetime, days |
 | `BACKUP_HOURS`, `BACKUPS_KEPT` | 24, 14 | Backup interval, copies kept |
 | `ADMIN_PASSWORD`, `ADMIN_HOST`, `ADMIN_PORT` | empty, 127.0.0.1, 9001 | Admin page |
-| `UPDATE_CHECK_DAYS` | 7 | Release check interval |
+| `UPDATE_CHECK_DAYS` | 1 | Release check interval, days |
 
 ## Admin commands
 

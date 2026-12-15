@@ -55,7 +55,7 @@ def _backups():
             time.sleep(3600)
 
 
-UPDATE_CHECK_DAYS = deposits_config.get('UPDATE_CHECK_DAYS', 7)
+UPDATE_CHECK_DAYS = deposits_config.get('UPDATE_CHECK_DAYS', 1)
 
 
 def _update_check():
@@ -562,9 +562,12 @@ def health():
 
 
 def _check_request(data):
-    """The request's (access_key, deposits, after, with_deleted).
-    Raises HTTPException 401, 400 or 413."""
+    """The request's (access_key, deposits, after, with_deleted); the key without whitespace
+    around it (pasted along). Raises HTTPException 401, 400 or 413."""
     access_key = data.get('access_key')
+    if isinstance(access_key, str):
+        access_key = access_key.strip()
+
     if not access_key or not isinstance(access_key, str):
         raise fastapi.HTTPException(status_code=401, detail="Missing required field: access_key")
 
@@ -683,6 +686,9 @@ def submit(data: dict):
 
     if commander is None:
         logger.warning('submit: refused, key unknown, expired or disabled')
+        # A bad paste: access keys are 64 characters (old ones 32), upload tokens about 140.
+        spaces = sum(c.isspace() for c in access_key)
+        logger.warning(f'submit: refused key has {len(access_key)} characters, {spaces} whitespace')
         raise fastapi.HTTPException(status_code=401, detail="Invalid access key")
 
     if _over_rate(commander.id):

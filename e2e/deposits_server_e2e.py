@@ -535,6 +535,28 @@ def main():
           r.text[:200])
     r = requests.post(url, json={"access_key": "0" * 32, "deposits": []}, timeout=10)
     check("12 unknown key: 401", r.status_code == 401, str(r.status_code))
+    good_key = keys["Gina"]
+
+    def with_key(key):
+        """Status of an empty upload with `key`, and what the server logged."""
+        seen = len(server_log())
+        answer = requests.post(url, json={"access_key": key, "deposits": []}, timeout=10)
+        return answer.status_code, server_log()[seen:]
+
+    padded = (good_key + "\n", "\r\n" + good_key, f" \t{good_key}\u00a0 ")
+    codes = [with_key(key)[0] for key in padded]
+    check("12 key with whitespace around it: trimmed, 200 each", codes == [200] * 3, str(codes))
+    for label, bad_key, size, spaces in (
+            ("space and tab inside", good_key[:40] + " \t" + good_key[40:], 66, 2),
+            ("cut to 40", good_key[:40], 40, 0),
+            ("wrong, 64 long, newline after", "0" * 64 + "\n", 64, 0)):
+        code, said = with_key(bad_key)
+        check(f"12 refused key, {label}: 401, log has length {size}, whitespace {spaces}, no key",
+              code == 401 and f"refused key has {size} characters, {spaces} whitespace" in said
+              and good_key[:8] not in said and good_key[-8:] not in said,
+              f"{code} {said[-200:]}")
+    codes = [with_key(key)[0] for key in ("", " \n", None, 12345, [good_key])]
+    check("12 empty, blank, null, number, list as key: 401 each", codes == [401] * 5, str(codes))
     r = requests.post(url, json={"access_key": keys["Gina"], "deposits": []}, timeout=10)
     check("12 empty list: 200", r.status_code == 200, r.text[:100])
     r = requests.post(url, json={"access_key": keys["Gina"]}, timeout=10)
