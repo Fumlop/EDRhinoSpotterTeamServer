@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (2.0.0) without
+How to bring a running team server to the newest release (2.0.1) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 

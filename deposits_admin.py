@@ -181,7 +181,14 @@ b.gold { color: #f5c542; } b.silver { color: #c4ccd6; } b.bronze { color: #cd7f3
 .sys summary::before { content: "\\25B8"; font-family: var(--mono); color: var(--dim); }
 .sys[open] summary { border-left: 3px solid var(--accent); }
 .sys[open] summary::before { content: "\\25BE"; color: var(--accent); }
+.sys summary > b { flex: 0 0 240px; overflow-wrap: anywhere; }
+/* No medal: its 20px and the gap stay free. */
+.sys summary > b + .mono { margin-left: 32px; }
 .scroll { overflow-x: auto; padding: 0 16px 12px 36px; }
+/* SPOT_COLUMNS and 82px for Delete: no sideways scrolling in a window of 1440px. */
+.spots { table-layout: fixed; min-width: 1105px; font-size: 13px; } .spots td { overflow-wrap: anywhere; }
+.spots th, .spots td { padding-right: 10px; }
+.spots .mono, .spots button { white-space: nowrap; }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 6px 12px 6px 0; text-align: left; border-bottom: 1px solid var(--line); }
 th { font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
@@ -1366,6 +1373,14 @@ def _deposit_row(d, back, place):
             f'<td>{action}</td></tr>')
 
 
+# Widths in px, the same in every system's table: body (34 characters), material, location, rigs,
+# lat/lon, spotter (20 characters), uploaded, depleted; the last column takes the rest. Longer
+# names wrap.
+SPOT_COLUMNS = '<colgroup>' + ''.join(
+    f'<col style="width:{width}px">' for width in (228, 140, 38, 42, 158, 170, 165, 82)
+) + '<col></colgroup>'
+
+
 def _system_block(name, deposits, back, open_all, best):
     """A folded system on the Deposits page: medal of its best spot (`best`: _best_rigs),
     count, first 4 materials, table of its deposits."""
@@ -1381,7 +1396,8 @@ def _system_block(name, deposits, back, open_all, best):
     if len(materials) > 4:
         summary += ' · ...'
 
-    header = ('<tr><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th><th>Lat, Lon</th>'
+    header = (SPOT_COLUMNS +
+              '<tr><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th><th>Lat, Lon</th>'
               '<th>Spotted by</th>'
               '<th>Uploaded</th><th>Depleted</th><th></th></tr>')
     rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0))
@@ -1394,7 +1410,7 @@ def _system_block(name, deposits, back, open_all, best):
     return (f'<details class="sys"{" open" if open_all else ""}>'
             f'<summary><b>{_e(name)}</b>{medal}'
             f'<span class="mono dim">{summary}</span></summary>'
-            f'<div class="scroll"><table>{header}{rows}</table></div></details>')
+            f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
 
 
 def _find_statement(q, commander, state, since, medal):
