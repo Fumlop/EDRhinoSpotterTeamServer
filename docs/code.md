@@ -44,7 +44,7 @@ answer with `changes` (download).
 
 Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is logged in), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
-`Deposit` (one row per deposit), `UploadToken`, `Setting`.
+`Deposit` (one row per deposit), `Blacklist` (systems in no download), `UploadToken`, `Setting`.
 
 
 ## deposits_server
@@ -67,7 +67,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_state(deposit)` | the values whose change raises `rev` (system address and journal body id included) |
 | `_address(deposit)` | the deposit's system address, or None |
 | `_journal_id(deposit)` | the deposit's journal body id, or None |
-| `changes(session, commander_id, after, deleted)` | download page: rows with `rev > after`, at most `PAGE`; deleted ones only with `deleted`, and in a full download only those deleted since it began |
+| `changes(session, commander_id, after, deleted)` | download page: rows with `rev > after`, at most `PAGE`; deleted ones only with `deleted`, and in a full download only those deleted since it began; none of a blacklisted system |
 | `_full` | commander id -> (`after` of the next page, highest rev at the start) of their full download (`after` 0 or above the highest rev); its later pages look like any other download, so this keeps the deleted ones out of them. Gone after a restart |
 | `_download_entry(deposit)` | one deposit as the download sends it; a deleted one without its Depleted mark, which the plugin would put on its bookmark of the kept duplicate |
 | `_number(value)` | int or finite float, not bool |
@@ -112,6 +112,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `same_spot(...)` | within 120 m; without a radius the same lat/lon to 4 decimals |
 | `get_or_add(session, model, name)` | row by name, added when missing |
 | `lookup(session, model, name)` | row by name or None, cached for the session |
+| `blacklisted_systems(session, entry_id)` | ids of the system rows the blacklist hides, by name (any case) or address; the one filter of every download |
 | `top_rev(session)` | highest `rev`, 0 for none |
 | `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
 | `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep` |
@@ -152,6 +153,9 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `delete_commander(id, confirm)` | POST /commanders/{id}/delete: needs the name typed |
 | `delete_one(id, back)` | POST /deposits/{id}/delete |
 | `delete_all(id, confirm)` | POST /commanders/{id}/delete-deposits: every deposit that commander spotted |
+| `blacklist()`, `_blacklist_page(name, address, error)`, `_blacklist_row(session, entry)` | GET /blacklist: form and list, with the number of live deposits each entry hides |
+| `blacklist_add(name, address)` | POST /blacklist: name, address or both |
+| `blacklist_remove(id)` | POST /blacklist/{id}/remove: deposits no other entry hides get a new `rev`, so plugins past their old one download them |
 | `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers for the control room |
@@ -164,7 +168,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_medal(rigs)`, `_rigs(rigs)`, `_best_rigs(session)` | medal as in the plugin (`rs_core/medal`): 4 rigs bronze, 5 silver, 6 or more gold; a location or system has that of its best spot not depleted, whatever the filter |
 | `_options(chosen, choices)` | options of a drop-down |
 | `_find_statement(q, commander, state, since, medal)` | the search query of /deposits; `since`: upload day, for `depleted` the day of the mark, for `deleted` that of the delete |
-| `_system_block(name, deposits, back, open_all, best)` | one folded system on /deposits |
+| `_system_block(name, deposits, back, open_all, best, hidden)` | one folded system on /deposits; BLACKLISTED when in `hidden` |
 | `_deposit_row(d, back, place)` | one table row on /deposits |
 | `_trial_until(trial)` | form value -> `trial_until` |
 | `_live_commander(session, id)` | commander not deleted, else 404 |

@@ -401,7 +401,8 @@ def changes(session, commander_id, after, deleted=False):
     -> (rev to ask from next, list, more).
     `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev;
     listed with "deleted": true only when `deleted` (the request's "features" has "deleted"),
-    else left out; a full download leaves them out, too (_full).
+    else left out; a full download leaves them out, too (_full). Those in a blacklisted system
+    count the same way and are never listed, deleted or not.
     Details: docs/code.md#deposits_server
     """
     top = deposits_util.top_rev(session)
@@ -422,9 +423,11 @@ def changes(session, commander_id, after, deleted=False):
                  .order_by(Deposit.rev)
                  .limit(PAGE))
     rows = session.scalars(statement).all()
+    hidden = deposits_util.blacklisted_systems(session)
 
     out = [_download_entry(d) for d in rows
-           if d.deleted_time is None or (deleted and d.rev > full_to)]
+           if d.system_id not in hidden
+           and (d.deleted_time is None or (deleted and d.rev > full_to))]
     last = rows[-1].rev if rows else after
     if full_to:
         _full[commander_id] = (last, full_to)

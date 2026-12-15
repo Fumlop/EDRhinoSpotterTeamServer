@@ -73,12 +73,23 @@ Undo: restore a backup.
 
 ![Deposits](docs/admin-deposits.png)
 
+**Blacklist**: systems whose deposits no player gets, for example your core systems. Enter the system name
+(any case), the system address (`SystemAddress` in the journal), or both: either one is enough to match.
+Enter the name whenever you know it: deposits from old plugins or an import may have no address.
+Uploads from there are still accepted and kept, but only admins see them (*Deposits* marks the system BLACKLISTED);
+not even the commander who uploaded one gets it back by download. A commander who already has such a deposit
+keeps it, unmarked and without further updates: the server cannot take it back, so enter your systems before
+the first invitation.
+*Hidden* says *none yet* while nobody uploaded anything there: check the spelling. *Remove...* shares the
+deposits with everyone at their next download. Every admin can change the list; the log names the invited admin who did.
+The database, its backups and the log hold these systems too.
+
 **Backups**: the list of copies in `backups/`.
 
 **Migration**: *Upload link* makes a link (once, 24 hours) by which someone sends you the database of
 their team server, without a login. It is kept in `migration/` beside your database and not loaded by itself. To use it:
 stop the server, put it in place of `ed_deposits.db`, run `python deposits_cli.py upgrade`, start the server.
-Your own commanders, deposits and admin logins are replaced. Behind nginx set `client_max_body_size 50m`.
+Your own commanders, deposits, admin logins and blacklist are replaced. Behind nginx set `client_max_body_size 50m`.
 
 ### Admin page access
 
@@ -295,7 +306,8 @@ Each entry carries `id` (the server's row id), `spotted_by`, `terrain`, and
 `"features": ["deleted"]` (plugin 8.1.0) also gets deleted deposits, with
 `"deleted": true`; without it they are left out. A full download (`"after": 0`: new
 server URL, new key) leaves out those deleted before it began, on every page. A
-deleted deposit is sent without a Depleted mark.
+deleted deposit is sent without a Depleted mark. Deposits in a system on the *Blacklist* are in no
+download, deleted or not.
 
 ## Porting your own data into this server
 
@@ -472,10 +484,17 @@ CREATE TABLE upload_token (
     expires      DATETIME NOT NULL
 );
 
+CREATE TABLE blacklist (                          -- systems in no download; name, address or both
+    id           INTEGER PRIMARY KEY,
+    name         VARCHAR(100),                   -- any case
+    address      INTEGER,                        -- journal SystemAddress
+    added_time   DATETIME NOT NULL
+);
+
 CREATE TABLE setting (name VARCHAR(40) PRIMARY KEY, value VARCHAR(200) NOT NULL);   -- token_secret, db_version
 ```
 
-`setting` `db_version` is the release that last changed the schema (`2.0.0`);
+`setting` `db_version` is the release that last changed the schema (`2.1.0`);
 none in a db from before 1.5.0. In a db `upgrade` brought from an older release,
 `commander.role_id` and `deposit.terrain_id` are added columns: nullable in the
 DDL, filled by `upgrade`.

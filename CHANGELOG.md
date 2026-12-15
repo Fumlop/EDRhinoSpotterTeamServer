@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0
+
+Database: new table `blacklist`, `db_version` 2.1.0 (`upgrade`, run by `update` and `install`). No change in the plugin.
+
+- *Blacklist* in the admin page: systems by name, system address or both, whose deposits no player gets. Uploads from there are kept for admins only, marked BLACKLISTED on the Deposits page. Who already downloaded one keeps it. Taken off the list, everyone gets them with the next download.
+- E2E: check 36 (blacklist), `new_key_browser.mjs` check 9, `update_e2e.py` also from 2.0.1. `deposits_server_e2e.py` 272/272 with plugin 8.2.2, `new_key_browser.mjs` 14/14, `update_e2e.py` 18/18, `import_e2e.py` 10/10, `dedupe_e2e.py` 26/26.
+
 ## 2.0.1
 
 No database change.

@@ -525,6 +525,23 @@ def fill_body_radii(conn):
     return count
 
 
+def blacklisted_systems(session, entry_id=None):
+    """Ids of the systems on the blacklist (only of entry `entry_id` when given): same name (any
+    case) or same address. An upload without an address is on the row of its name (get_system)."""
+    System, Blacklist = deposits_orm.System, deposits_orm.Blacklist
+
+    names = sa.select(sa.func.lower(Blacklist.name)).where(Blacklist.name.is_not(None))
+    addresses = sa.select(Blacklist.address).where(Blacklist.address.is_not(None))
+    if entry_id is not None:
+        names = names.where(Blacklist.id == entry_id)
+        addresses = addresses.where(Blacklist.id == entry_id)
+
+    statement = sa.select(System.id).where(sa.or_(sa.func.lower(System.name).in_(names),
+                                                  System.address.in_(addresses)))
+
+    return set(session.scalars(statement))
+
+
 def top_rev(session):
     """max(deposit.rev), 0 for none."""
     statement = sa.select(sa.func.max(deposits_orm.Deposit.rev))

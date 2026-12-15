@@ -51,6 +51,9 @@ LIST_MAX = 2000
 # As deposits_server.MAX_NAME.
 MAX_NAME = 64
 
+# As deposits_server.MAX_ADDRESS.
+MAX_ADDRESS = 2 ** 62
+
 # Rig count -> medal, more than the last: the last. As the plugin's rs_core/medal (4, 5, 6-7) with
 # its colours (rs_core/palette) in STYLE.
 MEDALS = {4: 'bronze', 5: 'silver', 6: 'gold'}
@@ -235,7 +238,7 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
         '<path d="M12 2v20M4 7l16 10M20 7L4 17"/></svg>')
 
 NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/deposits', 'Deposits'),
-       ('/#backups', 'Backups'))
+       ('/blacklist', 'Blacklist'), ('/#backups', 'Backups'))
 
 
 def _local(host):
@@ -1381,9 +1384,9 @@ SPOT_COLUMNS = '<colgroup>' + ''.join(
 ) + '<col></colgroup>'
 
 
-def _system_block(name, deposits, back, open_all, best):
+def _system_block(name, deposits, back, open_all, best, hidden):
     """A folded system on the Deposits page: medal of its best spot (`best`: _best_rigs),
-    count, first 4 materials, table of its deposits."""
+    count, first 4 materials, table of its deposits. `hidden`: ids of blacklisted systems."""
     deposits.sort(key=lambda d: (d.body.name, d.location or 0, d.material.name))
 
     gone = sum(1 for d in deposits if d.deleted_time)
@@ -1406,10 +1409,11 @@ def _system_block(name, deposits, back, open_all, best):
     ids = {d.system_id for d in deposits}
     most = max((rigs for place, rigs in best.items() if place[0] in ids), default=0)
     medal = _rigs(most) if _medal(most) else ''
+    badge = '<span class="badge off">BLACKLISTED</span>' if ids & hidden else ''
 
     return (f'<details class="sys"{" open" if open_all else ""}>'
             f'<summary><b>{_e(name)}</b>{medal}'
-            f'<span class="mono dim">{summary}</span></summary>'
+            f'<span class="mono dim">{summary}</span>{badge}</summary>'
             f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
 
 
@@ -1479,6 +1483,7 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
     with deposits_orm.SessionFactory() as session:
         rows = session.scalars(_find_statement(q, commander, state, since, medal)).all()
         best = _best_rigs(session)
+        hidden = deposits_util.blacklisted_systems(session)
 
         owner = None
         if commander:
@@ -1493,7 +1498,7 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
         systems.setdefault(d.system.name if d.system else '(no system)', []).append(d)
 
     open_all = bool(q or commander or since or medal or state in ('depleted', 'deleted'))
-    lines = ''.join(_system_block(name, systems[name], back, open_all, best)
+    lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden)
                     for name in sorted(systems, key=str.lower))
     lines = lines or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
 
@@ -1569,3 +1574,122 @@ def delete_all(commander_id: int, confirm: str = fastapi.Form('')):
     _log(f'{len(rows)} deposits of {commander.name!r} deleted')
 
     return _back('/deposits?' + urllib.parse.urlencode({'commander': commander.name}))
+
+
+def _blacklist_row(session, entry):
+    """One table row of the Blacklist page: what the entry hides, and its Remove form."""
+    Deposit, System = deposits_orm.Deposit, deposits_orm.System
+    systems = deposits_util.blacklisted_systems(session, entry.id)
+
+    statement = sa.select(System.name).where(System.id.in_(systems)).order_by(System.id)
+    known = session.scalars(statement).first()
+
+    statement = (sa.select(sa.func.count(Deposit.id))
+                 .where(Deposit.system_id.in_(systems), Deposit.deleted_time.is_(None)))
+    count = session.scalar(statement)
+
+    name = _e(entry.name) if entry.name else f'<span class="dim">{_e(known)}</span>'
+    spots = '<span class="dim">none yet</span>'
+    if count:
+        link = '/deposits?' + urllib.parse.urlencode({'q': known})
+        spots = f'<a href="{_e(link)}">{_plural(count, "deposit")}</a>'
+
+    return (f'<tr><td>{name}</td><td class="mono">{_e(entry.address)}</td><td>{spots}</td>'
+            f'<td class="mono">{_e(_when(entry.added_time))}</td>'
+            f'<td><details class="del"><summary>Remove...</summary>'
+            f'<form method="post" action="/blacklist/{entry.id}/remove">'
+            f'<p>Every player gets its deposits ({count}) with their next download.</p>'
+            f'<button class="danger">Remove and share</button></form></details></td></tr>')
+
+
+def _blacklist_page(name='', address='', error=''):
+    """The list and the form on top of it, filled with `name` and `address` after an `error`."""
+    Blacklist = deposits_orm.Blacklist
+    statement = sa.select(Blacklist).order_by(sa.func.lower(Blacklist.name), Blacklist.address)
+
+    with deposits_orm.SessionFactory() as session:
+        rows = ''.join(_blacklist_row(session, entry) for entry in session.scalars(statement))
+
+    table = '<p class="dim" style="padding:12px 16px">No system on the list.</p>'
+    if rows:
+        table = ('<div class="scroll" style="padding:8px 16px"><table><tr><th>System</th>'
+                 '<th>System address</th><th>Hidden</th><th>Added</th><th></th></tr>'
+                 f'{rows}</table></div>')
+    problem = f'<p class="bad">{_e(error)}</p>' if error else ''
+
+    return _page('Blacklist', f"""
+<form method="post" action="/blacklist" class="acts">
+<label for="name" class="dim">System name</label>
+<input id="name" name="name" maxlength="{MAX_NAME}" value="{_e(name)}">
+<label for="address" class="dim">and/or system address</label>
+<input id="address" name="address" inputmode="numeric" maxlength="19" value="{_e(address)}">
+<button class="primary">Add</button></form>{problem}
+<p class="dim">No player gets deposits in these systems; uploads are kept, for admins only. Who
+already downloaded one keeps it.</p><div class="panel">{table}</div>""", '/blacklist')
+
+
+@app.get('/blacklist')
+def blacklist():
+    return _blacklist_page()
+
+
+@app.post('/blacklist')
+def blacklist_add(name: str = fastapi.Form(''), address: str = fastapi.Form('')):
+    name, address = name.strip(), address.strip()
+    Blacklist = deposits_orm.Blacklist
+
+    if not name and not address:
+        return _blacklist_page(error='Enter a system name, a system address, or both.')
+
+    if name and not _name_ok(name):
+        error = f'System name: 1 to {MAX_NAME} characters, no control characters.'
+        return _blacklist_page(name[:MAX_NAME], address, error)
+
+    digits = address.isascii() and address.isdigit()
+    if address and not (digits and len(address) <= 19 and int(address) <= MAX_ADDRESS):
+        return _blacklist_page(name, address, 'System address: the number from the journal.')
+
+    number = int(address) if address else None
+    statement = sa.select(Blacklist.id).where(
+        sa.func.lower(Blacklist.name).is_not_distinct_from(sa.func.lower(name or None)),
+        Blacklist.address.is_not_distinct_from(number))
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        if session.scalars(statement).first() is not None:
+            return _blacklist_page(name, address, 'Already on the list.')
+
+        session.add(Blacklist(name=name or None, address=number, added_time=_now()))
+        session.commit()
+
+    _log(f'blacklist: {name!r}, address {number} added')
+
+    return _back('/blacklist')
+
+
+@app.post('/blacklist/{entry_id}/remove')
+def blacklist_remove(entry_id: int):
+    """Off the list; deposits no other entry hides get a new rev each: the team downloads them."""
+    Deposit = deposits_orm.Deposit
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        entry = session.get(deposits_orm.Blacklist, entry_id)
+        if entry is None:
+            return _back('/blacklist')
+
+        before = deposits_util.blacklisted_systems(session)
+        session.delete(entry)
+        session.flush()
+        shared = before - deposits_util.blacklisted_systems(session)
+
+        # Deleted ones first, as dedupe: the plugin's bookmark follows the last one it gets.
+        statement = (sa.select(Deposit).where(Deposit.system_id.in_(shared))
+                     .order_by(Deposit.deleted_time.is_(None), Deposit.id))
+        rows = session.scalars(statement).all()
+        for rev, deposit in enumerate(rows, deposits_util.next_rev(session)):
+            deposit.rev = rev
+        session.commit()
+
+    _log(f'blacklist: {entry.name!r}, address {entry.address} removed, '
+         f'{len(rows)} deposits shared again')
+
+    return _back('/blacklist')
