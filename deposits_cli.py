@@ -429,7 +429,7 @@ def _read_entries(path):
 
 def import_file(path, check=False):
     """Deposits from `path`, a JSON list of /submit entries with "commander" = spotter, through
-    the upload's checks and 100 m matching (deposits_server.clean_entry, store); one transaction.
+    the upload's checks and 120 m matching (deposits_server.clean_entry, store); one transaction.
     Missing commanders are added and their keys printed.
     `check`: counts only, rolled back, no backup.
     Details: docs/code.md#deposits_cli
@@ -602,7 +602,7 @@ def _dedupe_log(lines, now):
 
 
 def dedupe(apply):
-    """Live deposits of one body + material within 100 m: the kept one and the rest listed, on
+    """Live deposits of one body + material within 120 m: the kept one and the rest listed, on
     screen and in dedupe-<UTC time>.log beside the db. `apply`: server stopped, backup, _dedupe.
     Details: docs/code.md#deposits_cli
     """

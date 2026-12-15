@@ -469,7 +469,7 @@ def store(session, commander, fields, now):
         deposit.latitude = fields['latitude']
         deposit.longitude = fields['longitude']
 
-    # Position stays the first upload's: two own bookmarks within 100 m would move it
+    # Position stays the first upload's: two own bookmarks within 120 m would move it
     # back and forth.
     if by_spotter:
         density = deposits_util.lookup(session, deposits_orm.Density, fields['density'])

@@ -61,7 +61,7 @@ def call(url, body=None, form=None, auth=False):
 
 def edge_png(html_path, png, height):
     """Render `html_path` with headless Edge to `png`, 1440 x `height` px. Returns the png's bytes, 0 when not made."""
-    subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size=1440,{height}",
+    subprocess.run([EDGE, "--headless=new", "--lang=en-US", "--disable-gpu", "--hide-scrollbars", f"--window-size=1440,{height}",
                     f"--screenshot={png}", pathlib.Path(html_path).as_uri()], capture_output=True, timeout=60)
     return os.path.getsize(png) if os.path.exists(png) else 0
 
@@ -97,9 +97,9 @@ def main():
         for name, trial in COMMANDERS:
             page = call(admin + "/commanders", form={"name": name, "trial": trial}, auth=True)
             keys.append(page.split("<code>")[1].split("</code>")[0])
-        for who, system, body, material, lat, lon in DEPOSITS:
+        for n, (who, system, body, material, lat, lon) in enumerate(DEPOSITS):
             call(upload + "/submit", body={"access_key": keys[who], "deposits": [{
-                "system": system, "body": body, "location": 1, "material": material, "rigs": 4,
+                "system": system, "body": body, "location": 1, "material": material, "rigs": (6, 4, 5, 3)[n % 4],
                 "latitude": lat, "longitude": lon, "planet_radius": 1_800_000.0, "amount": "High",
                 "density": "Medium", "depleted": False, "depleted_at": None,
                 "marked_at": "2026-12-12T18:30:00Z", "commander": "x"}]})

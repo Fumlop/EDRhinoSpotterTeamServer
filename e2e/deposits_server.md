@@ -300,9 +300,12 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     from the test's own RFC 6238 code, checked against the RFC's test value. Session time cut to
     4 s in one server for the expiry.
 31. Further admins by one-time link, proxy played as in 30: link page, wrong entries, 6 uses at once,
-    mixed-up logins, rights of an invited admin, the access key shown again (who may, not by GET), disable by command line, new and expired links (time
+    mixed-up logins, rights of an invited admin, the access key shown again (who may, not by GET), replaced (old key or its
+    upload token still works, made by a double click or a reload, for an admin by an invited one), the
+    one-time link to it (burnt by a chat preview, opened twice, too old, after a newer key, after delete
+    and add, from another site), disable by command line, new and expired links (time
     moved in the db), made user, deleted, names in the log. The QR code is compared with one drawn
-    from the same address; no phone reads it.
+    from the same address; no phone reads it. The copy button and the clicks: `new_key_browser.mjs`.
 32. Depleted marks 40 d old, own db, two commanders. Ways it can fail: never taken off; taken off
     early (39.9 d); without a new `rev` (nobody downloads it), or all with one `rev`; a mark without a
     time stays for ever; amount stays "Depleted"; a deleted deposit changed; the old mark sent again by
@@ -313,3 +316,9 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     damaged or booby-trapped file (trigger) is kept; a wrong file uses the link up; two uploads at
     once both stored; the sender's file name is used as a path; the running db is touched; the link
     is in the log; the file cannot be upgraded. Not covered: nginx's own size limit.
+34. Filters of the Deposits page, own server and db. Ways it can fail: a deleted deposit listed as
+    active or depleted; a mark without a time left out; the first day of *From* left out; the date
+    compared with the upload for depleted ones; the filter lost after a delete; *Delete all* (every
+    deposit of a commander) beside a list that shows only some; a medal for 3 rigs, none for 7; a system or
+    location with the medal of a depleted or deleted spot, or of another location; colours not the plugin's;
+    spots up to 120 m apart stored twice, farther ones, other materials or bodies joined.

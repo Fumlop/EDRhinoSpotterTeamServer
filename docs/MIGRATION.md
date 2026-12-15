@@ -151,7 +151,7 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
 
 - `planet_radius taken ...`: deposits uploaded without a radius got their
   body's; each has a new rev, so every commander downloads them once.
-- `... deposits deleted, once`: duplicates (same body + material within 100 m)
+- `... deposits deleted, once`: duplicates (same body + material within 100 m; from 2.0.0 on 120 m)
   marked deleted; the log lists kept and deleted ones. Commanders remove theirs
   with Settings > Remove bookmarks deleted on server. Details and undo:
   [DEDUPE.md](DEDUPE.md). A second `upgrade` does not run it again.

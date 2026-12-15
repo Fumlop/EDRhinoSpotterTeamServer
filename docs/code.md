@@ -93,19 +93,21 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_signature(session, payload)` | base64url HMAC-SHA256 of the payload |
 | `_b64(data)` | base64url without padding |
 | `add_commander(session, name, ...)` | new commander with a 64-hex key; a deleted one comes back with a new key |
+| `new_key(session, commander)` | another access key; the old one, its upload token and an unused key link end |
+| `make_key_link(session, commander, now)`, `key_link(session, token, now)` | one-time link to the access key, `KEY_LINK_H` hours: setting `key_link_<commander id>` holds the token's sha256 and the end |
 | `delete_commander(session, commander, now)` | key replaced, tokens removed, hidden; deposits keep the name |
 | `on_trial(commander, now)` | True while the commander may upload but not download |
 | `trial_end(until)` | text: `when you allow it` / `from <date> UTC` |
 | `get_system(session, name, address)` | system row by address, else by name; a same-named system with another address gets its own row |
 | `get_body(session, system, name, journal_id)` | body row of that system by journal BodyID, else by name |
 | `same_named_bodies(session, system_name, body_name)` | that body in every system row of that name (upload without an address) |
-| `find_deposit(session, bodies, material, ...)` | the stored deposit within 100 m on one of the bodies with that material, or None; radius the upload's, else the body's |
+| `find_deposit(session, bodies, material, ...)` | the stored deposit within 120 m on one of the bodies with that material, or None; radius the upload's, else the body's |
 | `body_radii(session, bodies)` | body row id -> planet_radius from any deposit of that body |
 | `fill_body_radius(session, body, radius)` | that radius on every deposit of the body without one, a new rev each |
 | `fill_body_radii(conn)` | `fill_body_radius` for every body on a raw connection (`upgrade`) |
 | `_metres_to(row, ...)` | distance to one stored row when it can match, else None |
 | `surface_distance(...)` | great-circle distance in m |
-| `same_spot(...)` | within 100 m; without a radius the same lat/lon to 4 decimals |
+| `same_spot(...)` | within 120 m; without a radius the same lat/lon to 4 decimals |
 | `get_or_add(session, model, name)` | row by name, added when missing |
 | `lookup(session, model, name)` | row by name or None, cached for the session |
 | `top_rev(session)` | highest `rev`, 0 for none |
@@ -130,9 +132,13 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `home()` | GET /: status cards, backups |
 | `commanders_page(role)` | GET /commanders: add form, one card per commander; `?role=admin` or `user` |
 | `_role_filter(commanders, role)` | links All / Admins / Users |
-| `find(q, commander)` | GET /deposits: search, grouped by system |
+| `find(q, commander, state, since, medal)` | GET /deposits: search, grouped by system |
 | `add_commander(name, trial)` | POST /commanders: add, show the key |
 | `show_key(id)` | POST /commanders/{id}/key: the key again; an admin's only for the main login |
+| `new_key(id, old)` | POST /commanders/{id}/new-key: another key and a one-time link to it, the old one and its upload token end; `old` = first 8 characters of the key to replace, so a double click or a reload makes no second one |
+| `key_page(token)`, `use_key_link(token)` | GET / POST /key/{token}: page behind the link, needs no session. GET shows no key; its script sends the POST, which uses the link up and shows the key. A chat preview runs no script |
+| `_once(who, more)` | the warning above every new one-time link |
+| `_copy(text)` | a key or link with a copy button; the scripts are allowed by hash in the CSP |
 | `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
 | `set_role(id, role)` | POST /commanders/{id}/role; main login only. To user: the admin login is removed |
 | `end_trial(id)` | POST /commanders/{id}/trial: allow the download now |
@@ -148,9 +154,11 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_invite_page(token, message, status)` | password form, folded the QR code and key; 404 page when the link is not valid |
 | `_logged_in(request, token)` | 303 to / with the session cookie |
 | `_release_line()` | banner text of the release check |
-| `_find_statement(q, commander)` | the search query of /deposits |
-| `_system_block(name, deposits, back, open_all)` | one folded system on /deposits |
-| `_deposit_row(d, back)` | one table row on /deposits |
+| `_medal(rigs)`, `_rigs(rigs)`, `_best_rigs(session)` | medal as in the plugin (`rs_core/medal`): 4 rigs bronze, 5 silver, 6 or more gold; a location or system has that of its best spot not depleted, whatever the filter |
+| `_options(chosen, choices)` | options of a drop-down |
+| `_find_statement(q, commander, state, since, medal)` | the search query of /deposits; `since`: upload day, for `depleted` the day of the mark, for `deleted` that of the delete |
+| `_system_block(name, deposits, back, open_all, best)` | one folded system on /deposits |
+| `_deposit_row(d, back, place)` | one table row on /deposits |
 | `_trial_until(trial)` | form value -> `trial_until` |
 | `_live_commander(session, id)` | commander not deleted, else 404 |
 | `_page(title, body, here)` | whole HTML page with side bar |
@@ -238,10 +246,10 @@ authenticator keys in clear, passwords as scrypt hashes, links as sha256.
 | `disable(name)` | key refused from now on |
 | `totp()` | prints a new `ADMIN_TOTP` and how to enter it; stores nothing |
 | `import_file(path, check)` | JSON list through `clean_entry` + `store`, one transaction; refuses while the server runs |
-| `dedupe(apply)` | list duplicates within 100 m on screen and in `dedupe-<UTC time>.log`; `apply`: server stopped, backup, `_dedupe` |
+| `dedupe(apply)` | list duplicates within 120 m on screen and in `dedupe-<UTC time>.log`; `apply`: server stopped, backup, `_dedupe` |
 | `_dedupe(session, now, apply)` | `_dupe_groups` as log lines; `apply`: the others deleted with a new rev each, then the kept one a new rev |
-| `_near(kept, rest, body_radius)` | rows of `rest` within 100 m of `kept`, with their distance |
-| `_dupe_groups(session)` | live deposits of one body + material within 100 m of the kept one (active, most fields, oldest) |
+| `_near(kept, rest, body_radius)` | rows of `rest` within 120 m of `kept`, with their distance |
+| `_dupe_groups(session)` | live deposits of one body + material within 120 m of the kept one (active, most fields, oldest) |
 | `_dedupe_log(lines, now)` | the lines into `dedupe-<UTC time>.log` beside the db |
 | `_merge_duplicates(session, rows)` | merge rows that are one deposit; returns rows removed |
 | `_clusters(group)` | rows of one body + material -> lists of rows that are one deposit |

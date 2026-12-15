@@ -22,8 +22,9 @@ import sqlalchemy as sa
 import deposits_config
 import deposits_orm
 
-# Same body + material within this distance is the same deposit. m; the plugin's bookmark radius.
-MATCH_DISTANCE_M = 100.0
+# Same body + material within this distance is the same deposit. m; the plugin's bookmark radius
+# (rs_core/cards.SAME_SPOT_M) is 100 m up to 8.2.2.
+MATCH_DISTANCE_M = 120.0
 
 # Without a planet radius on either side: same deposit only at the same lat/lon
 # to this many decimals (the plugin sends 6).
@@ -225,17 +226,60 @@ def trial_end(until):
 TOKEN_DAYS = deposits_config.get('TOKEN_DAYS', 42)
 
 
-def delete_commander(session, commander, now):
-    """Admin delete: key replaced by one never shown, tokens and admin login removed, inactive,
-    hidden.
-    The row stays: its deposits keep `spotted_by` / `depleted_by`."""
+# setting '<KEY_LINK><commander id>': '<sha256 of the token> <valid until, naive UTC ISO>'.
+KEY_LINK = 'key_link_'
+KEY_LINK_H = 24
+
+
+def new_key(session, commander):
+    """Replace the access key; the old key, the upload token made with it and an unused key link
+    end at once."""
     commander.access_key = secrets.token_hex(32)
-    commander.active = False
-    commander.deleted_time = now
 
     UploadToken = deposits_orm.UploadToken
     statement = sa.delete(UploadToken).where(UploadToken.commander_id == commander.id)
     session.execute(statement)
+
+    Setting = deposits_orm.Setting
+    statement = sa.delete(Setting).where(Setting.name == f'{KEY_LINK}{commander.id}')
+    session.execute(statement)
+
+
+def make_key_link(session, commander, now):
+    """Token of a one-time link to the access key of `commander`; an older one ends."""
+    token = secrets.token_urlsafe(32)
+    until = now + datetime.timedelta(hours=KEY_LINK_H)
+    value = f'{hashlib.sha256(token.encode()).hexdigest()} {until.isoformat(timespec="seconds")}'
+    session.merge(deposits_orm.Setting(name=f'{KEY_LINK}{commander.id}', value=value))
+
+    return token
+
+
+def key_link(session, token, now):
+    """(setting row, commander) the key link `token` opens; (None, None) when used, too old,
+    replaced, or the commander is disabled or deleted."""
+    Setting = deposits_orm.Setting
+    given = hashlib.sha256(token.encode()).hexdigest()
+    statement = sa.select(Setting).where(Setting.name.startswith(KEY_LINK, autoescape=True),
+                                         Setting.value.startswith(given + ' '))
+    row = session.scalars(statement).one_or_none()
+    if row is None or now.isoformat() > row.value.split()[1]:
+        return None, None
+
+    commander = session.get(deposits_orm.Commander, int(row.name.removeprefix(KEY_LINK)))
+    if commander is None or not commander.active or commander.deleted_time is not None:
+        return None, None
+
+    return row, commander
+
+
+def delete_commander(session, commander, now):
+    """Admin delete: key replaced by one never shown, tokens and admin login removed, inactive,
+    hidden.
+    The row stays: its deposits keep `spotted_by` / `depleted_by`."""
+    new_key(session, commander)
+    commander.active = False
+    commander.deleted_time = now
 
     AdminLogin = deposits_orm.AdminLogin
     statement = sa.delete(AdminLogin).where(AdminLogin.commander_id == commander.id)

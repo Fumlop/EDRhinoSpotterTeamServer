@@ -45,6 +45,7 @@ Only the main login can disable or delete an admin, or change a role.
 |---|---|
 | Add and show key | New commander with a key. *Team download* picks when they start receiving (below). |
 | show (behind the key) | Their key again, when they lost it. The log names who looked. Keys of admins: main login only. |
+| New key... (under the shown key) | Opens the question; *Replace the key* makes a new key and gives you a one-time link (24 h, *Copy* button) to send. Opened in a browser it shows the key once, with `TEAM_URL` from `.env` also the server address, each with a *Copy* button, and is dead; the preview of a chat does not use it up. The old key stops at once: the commander uploads and receives nothing until the new one is in their RhinoSpotter. Link opened by someone else, or lost: *New key...* again. |
 | Disable / Enable | Disable stops their key at once (uploads refused). Their deposits stay for the team. Enable brings the same key back. |
 | Make admin / Make user | An admin can get a login for this page (*Login link*, see below); uploads and downloads are the same. |
 | Delete... | Type the name to confirm. The key stops for good and the commander leaves the list. Their deposits stay, with their name. Adding the name again gives a new key. |
@@ -59,7 +60,10 @@ start or next upload.
 Works with RhinoSpotter 8.0.0 and newer; nothing to change on their side.
 
 **Deposits**: every system as one line; click it to open its deposits.
-Search by system, body or material, or by who spotted them.
+Search by system, body or material, or by who spotted them; show all, only active, depleted or deleted ones;
+only gold (6 rigs or more), silver (5) or bronze (4) ones, medals as in RhinoSpotter: a system and a location show that of their best spot not depleted;
+*From*: uploaded on that day or later, with *Depleted* or *Deleted* marked or deleted on that day or later (UTC).
+*Lat, Lon* with 4 decimals tells spots apart that share body, material and location.
 *Delete* takes a deposit out of the team download; a resend does not bring it back.
 RhinoSpotter 8.1.0 and newer flags its copy "deleted on server"; older plugins keep it.
 Undo: restore a backup.
@@ -228,7 +232,7 @@ Windows: `.venv\Scripts\python.exe` in place of `python`.
 | `python deposits_cli.py disable "CMDR Name"` | That key is refused from now on |
 | `python deposits_cli.py upgrade` | Brings an older database to this release, backup first (`install` and `update` run it); [docs/MIGRATION.md](docs/MIGRATION.md) |
 | `python deposits_cli.py backup` | Copies the database into `backups/` now |
-| `python deposits_cli.py dedupe [--apply]` | Lists deposits that are one deposit (same body + material within 100 m) and writes the list to `dedupe-<UTC time>.log`; `--apply` (server stopped) backs up and deletes the duplicates; [docs/DEDUPE.md](docs/DEDUPE.md) |
+| `python deposits_cli.py dedupe [--apply]` | Lists deposits that are one deposit (same body + material within 120 m) and writes the list to `dedupe-<UTC time>.log`; `--apply` (server stopped) backs up and deletes the duplicates; [docs/DEDUPE.md](docs/DEDUPE.md) |
 | `python deposits_cli.py totp` | New authenticator key for the admin page (`ADMIN_TOTP`) |
 | `python deposits_cli.py import FILE [--check]` | Deposits from a JSON file (see [Porting your own data](#porting-your-own-data-into-this-server)); `--check` writes nothing |
 
@@ -244,7 +248,7 @@ access key; that still works.
 ## What the server stores
 
 - One row per deposit. An upload on the same body, same material, within
-  100 m of a stored deposit updates that row.
+  120 m of a stored deposit updates that row.
 - Systems are kept by `system_address`, bodies by system + `body_id` (the
   journal's `BodyID`, RhinoSpotter 8.1.1+); without them, by name. Two systems
   of the same name with different addresses are two systems, each with its own
@@ -302,7 +306,7 @@ python deposits_cli.py import my_deposits.json            # backs up the db, the
   from `.env` (started with another port: stop it yourself).
 - Every entry goes through the same checks and matching as an upload (not its
   limits: no 250 a day, no 120 a minute): same body
-  and material within 100 m is the same deposit (already on the server or twice
+  and material within 120 m is the same deposit (already on the server or twice
   in the file), whose spotter stays.
 - `commander` in each entry is the spotter. A commander not on the server is
   added; their key is printed at the end, send it to them. A disabled or deleted
@@ -349,7 +353,7 @@ Old `marked_at` dates do not count against the 250 new deposits a day.
 **Last resort, SQL then `upgrade`.** For data you cannot turn into JSON. Back
 up first (`deposits_cli.py backup`), stop the server, insert
 your rows, run `deposits_cli.py upgrade`, start the server. `upgrade` merges
-rows of the same body and material within 100 m (the lowest `id` stays, so rows
+rows of the same body and material within 120 m (the lowest `id` stays, so rows
 already in the db win) and gives every row without a `rev` one, so plugins
 download them. Rules:
 

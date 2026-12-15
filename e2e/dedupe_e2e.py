@@ -143,7 +143,7 @@ def metres(radius, a_lat, a_lon, b_lat, b_lon):
 
 def near(radius, a_lat, a_lon, b_lat, b_lon):
     if radius:
-        return metres(radius, a_lat, a_lon, b_lat, b_lon) <= 100.0
+        return metres(radius, a_lat, a_lon, b_lat, b_lon) <= 120.0
     return (round(a_lat, 4), round(a_lon, 4)) == (round(b_lat, 4), round(b_lon, 4))
 
 
@@ -168,7 +168,7 @@ def live_rows():
 
 
 def pairs(rows):
-    """Live (a, b) id pairs on one body + material within 100 m (radius: either row's, else the body's)."""
+    """Live (a, b) id pairs on one body + material within 120 m (radius: either row's, else the body's)."""
     by = collections.defaultdict(list)
     for r in rows:
         if r["deleted"] is None and r["lat"] is not None:
@@ -288,7 +288,7 @@ def main():
     rows = live_rows()
     no_radius = sum(1 for r in rows if not r["radius"])
     dupes = pairs(rows)
-    check("1 premise: the server holds pairs within 100 m (the real server's state)", len(dupes) > 0,
+    check("1 premise: the server holds pairs within 120 m (the real server's state)", len(dupes) > 0,
           f"{len(rows)} deposits, {len(dupes)} pairs, {no_radius} without radius")
 
     # 1b. upgrade on a copy: dedupe once (setting dedupe_done), same counts as the dry run; not again.
@@ -353,7 +353,7 @@ def main():
                 wrong.append(("depleted kept", kept, i))
             if bool(k["depleted"]) == bool(d["depleted"]) and info(d) > info(k):
                 wrong.append(("fewer fields kept", kept, i))
-    check("3 every deleted one: same body + material, within 100 m of the kept one; kept: active first, then most fields",
+    check("3 every deleted one: same body + material, within 120 m of the kept one; kept: active first, then most fields",
           not wrong, str(wrong[:5]))
     check("3 each deposit in at most one group", len({i for k, ids in dry for i in [k, *ids]})
           == sum(1 + len(ids) for _, ids in dry))
@@ -398,7 +398,7 @@ def main():
     check("5 kept row: live, fields unchanged, rev after its group's deleted ones", kept_ok and order_ok)
     check("5 rows outside every group unchanged", not others, str(others[:10]))
     left = pairs(live_rows())
-    check("5 no live pair within 100 m left (checked independently)", not left, str(left[:10]))
+    check("5 no live pair within 120 m left (checked independently)", not left, str(left[:10]))
 
     # 6. Again: nothing to do.
     code, said = cli("dedupe", env=env)

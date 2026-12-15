@@ -386,7 +386,7 @@ def admin_invite_checks(first_env, admin_port):
     admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Invite-" + "k4Tz8Qm2Ds"
     main_key = base64.b32encode(os.urandom(20)).decode()
     env = {**first_env, "ADMIN_PASSWORD": password, "ADMIN_TOTP": main_key, "ADMIN_PROXY": "127.0.0.1"}
-    proc, _ = start_server(EXAMPLE, env, "invite.log")
+    proc, base = start_server(EXAMPLE, env, "invite.log")
     used, links = {}, []
 
     def up():
@@ -575,6 +575,67 @@ def admin_invite_checks(first_env, admin_port):
           and dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')")) == keys_of,
           f"GET {by_link.status_code}, no login {no_login.status_code}")
 
+    def send(with_key):
+        return requests.post(base + "/submit", json={"access_key": with_key, "deposits": []}, timeout=10)
+
+    visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 1})
+    old_cy, cy_new = keys_of["E2E Cy"], f"/commanders/{cid('E2E Cy')}/new-key"
+    old_token = send(old_cy).json()["upload_token"]
+    worked = send(old_token).status_code
+    refused = [visit(cy_new, None, {"old": old_cy[:8]}).status_code, visit(cy_new, main).status_code,
+               visit(cy_new, ada, {}).status_code,
+               visit(f"/commanders/{cid('E2E Bea')}/new-key", ada, {"old": keys_of["E2E Bea"][:8]}).status_code]
+    made_up = visit(cy_new, ada, {"old": "0" * 8}).text
+    kept = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')")) == keys_of
+    made = visit(cy_new, ada, {"old": old_cy[:8]}).text
+    again = visit(cy_new, ada, {"old": old_cy[:8]}).text
+    cy_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
+    key_path = re.search(r"<code>https://manage\.example(/key/[\w-]{43})</code>", made)[1]
+    answers = [send(k).status_code for k in (old_cy, old_token, cy_key)]
+    check("31 new key: offered only where the key is shown; refused without a login, by GET, without or with a wrong start of the old key, for an admin by an invited one",
+          "/new-key" in shown_cy and "/new-key" not in home and refused == [303, 405, 422, 403]
+          and "replaced already" in made_up and "/key/" not in made_up and kept, f"{refused}")
+    check("31 new key: the admin gets a link, not the key; old key and its upload token 401 at once, the new one 200; sent twice: no second one",
+          "only E2E Cy should open it. If you open it, it is used up." in made and cy_key not in made + again and cy_key != old_cy and len(cy_key) == 64 and worked == 200
+          and answers == [401, 401, 200] and "replaced already" in again, f"{answers}")
+
+    def key_row(change=None):
+        if change:
+            db(f"UPDATE setting SET value = substr(value, 1, 65) || strftime('%Y-%m-%dT%H:%M:%S', 'now', ?) "
+               f"WHERE name = 'key_link_{cid('E2E Cy')}'", change)
+        return db("SELECT (julianday(substr(value, 66)) - julianday('now')) * 24, value FROM setting WHERE name LIKE 'key_link_%'")
+
+    hours, stored = key_row()[0]
+    previews = [visit(key_path) for _ in range(3)]
+    key_row("-1 second")
+    late = [visit(key_path).status_code, visit(key_path, None, {}).status_code]
+    key_row("+1 hour")
+    visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 0})
+    late += [visit(key_path).status_code, visit(key_path, None, {}).status_code]
+    visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 1})
+    foreign = requests.post(admin + key_path, headers={**via_proxy, "Sec-Fetch-Site": "cross-site"}, timeout=10).status_code
+    check("31 key link: 24 h, its token not in the db; opened without a script (chat preview) it stays open and shows no key; too old or commander disabled: 404; from another site: 403",
+          23.9 < hours <= 24 and key_path[5:] not in stored and [p.status_code for p in previews] == [200] * 3
+          and not any(cy_key in p.text or "E2E Cy" in p.text for p in previews) and late == [404] * 4 and foreign == 403, f"{hours:.2f} h, {late}, {foreign}")
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        opened = list(pool.map(lambda _: visit(key_path, None, {}), range(6)))
+    gone = [visit(key_path).status_code, visit(key_path, None, {}).status_code]
+    won = [o.text for o in opened if o.status_code == 200]
+    check("31 key link: opened 6 times at once: the key once, then 404; no row left",
+          len(won) == 1 and f"<code>{cy_key}</code>" in won[0] and sum(cy_key in o.text for o in opened) == 1 and gone == [404, 404] and not key_row(),
+          f"{[o.status_code for o in opened]}, {gone}")
+    unused = re.search(r"(/key/[\w-]{43})</code>", visit(cy_new, ada, {"old": cy_key[:8]}).text)[1]
+    second_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
+    newest = re.search(r"(/key/[\w-]{43})</code>", visit(cy_new, ada, {"old": second_key[:8]}).text)[1]
+    ends = [visit(unused).status_code, visit(unused, None, {}).status_code, visit(newest).status_code]
+    visit(f"/commanders/{cid('E2E Cy')}/delete", main, {"confirm": "E2E Cy"})
+    visit("/commanders", main, {"name": "E2E Cy"})
+    ends += [visit(newest).status_code, visit(newest, None, {}).status_code]
+    third_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
+    links += [p[5:] for p in (key_path, unused, newest)]
+    check("31 key link: a newer key ends the older link; deleted and added again: the link from before does not open the new key",
+          ends == [404, 404, 200, 404, 404], f"{ends}")
+
     code, _ = cli("disable", "E2E Bea", env=first_env)
     off = [visit("/", bea).status_code, enter("E2E Bea", word_b, key_b)[0].status_code]
     visit(f"/commanders/{cid('E2E Bea')}/active", main, {"active": 1})
@@ -617,10 +678,12 @@ def admin_invite_checks(first_env, admin_port):
     stop_server(proc)
 
     said = log_text("invite.log")
-    secret = [word, word_b, word_d, key_d, waiting, password, main_key, key, key_b, new_key, newer_key, good, *links]
+    secret = [word, word_b, word_d, key_d, waiting, password, main_key, key, key_b, new_key, newer_key, good, old_cy, cy_key, second_key, third_key, old_token, *links]
     check("31 log: who changed what (invited admin by name), links made and used; no password, key, code or link",
           "admin 'E2E Ada': commander 'E2E Cy' disabled" in said and "admin: one-time link for the admin login of 'E2E Ada' made" in said
           and "admin 'E2E Ada': one-time link used from 203.0.113.5" in said and "admin 'E2E Ada': login from 203.0.113.5" in said
+          and "admin 'E2E Ada': new access key for commander 'E2E Cy', with a one-time link" in said
+          and said.count("access key of commander 'E2E Cy' opened by its one-time link from 203.0.113.5") == 1
           and "Traceback" not in said and not any(s in said for s in secret), [s[:4] for s in secret if s in said])
 
 
@@ -727,6 +790,110 @@ def migration_checks(first_env, admin_port):
     check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.0.0" in text, text.strip()[-200:])
 
 
+def deposits_filter_checks(first_env, admin_port):
+    """34. Filters of the Deposits page, on a db of their own."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Filter-" + "r5Hd8Vb2Ke"
+    env = {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(OUT, "filter", "ed_deposits.db")}
+    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
+        env.pop(name, None)
+    os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
+    proc, base = start_server(EXAMPLE, env, "filter.log")
+    wait_for(lambda: log_text("filter.log").count("admin UI on"), 10)
+    key = re.search(r"[0-9a-f]{64}", cli("add", "Ada", env=env)[1])[0]
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def day(days):
+        return f"{now - datetime.timedelta(days=days):%Y-%m-%d}"
+
+    def spot(n, system, marked=None, **over):
+        mark = {} if marked is None else {"depleted": True, "depleted_at": day(marked) + "T00:00:00Z"}
+        return entry(over.pop("body", f"{system} {n}"), float(n), 5.0, system=system, marked_at=day(30) + "T12:00:00Z", **{**mark, **over})
+
+    # F1 active, F2 marked 10 d ago, F3 marked 20 d ago, F4 marked without a time (bookmark 30 d old),
+    # F5 marked and deleted; all uploaded 5 d ago except F6, active, today.
+    requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(1, "Aramo"), spot(2, "Aramo", 10), spot(3, "Eme", 20), spot(4, "Eme", 1), spot(5, "Eme", 1), spot(6, "Eme")]})
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+        conn.execute("UPDATE deposit SET uploaded_time = ? WHERE latitude < 6", (day(5) + " 00:00:00.000000",))
+        conn.execute("UPDATE deposit SET depleted_time = NULL WHERE latitude = 4")
+        conn.execute("UPDATE deposit SET deleted_time = ? WHERE latitude = 5", (day(0) + " 00:00:00.000000",))
+    _, auth = admin_login(admin, password)
+
+    def found(**params):
+        page = requests.get(admin + "/deposits", params=params, auth=auth, timeout=10)
+        assert page.status_code == 200, (params, page.status_code)
+        return sorted(int(n) for n in re.findall(r"<td>(?:Aramo|Eme) (\d)</td>", page.text)), page.text
+
+    everything, plain = found()
+    got = {what: found(**params)[0] for what, params in {
+        "depleted": {"state": "depleted"}, "active": {"state": "active"}, "made up": {"state": "<b>"},
+        "deleted": {"state": "deleted"}, "deleted from today": {"state": "deleted", "since": day(0)},
+        "deleted from tomorrow": {"state": "deleted", "since": day(-1)}, "Aramo depleted": {"q": "aramo", "state": "depleted"},
+        "depleted from day 10": {"state": "depleted", "since": day(10)}, "depleted from day 9": {"state": "depleted", "since": day(9)},
+        "depleted from day 30": {"state": "depleted", "since": day(30)}, "uploaded from day 5": {"since": day(5)},
+        "uploaded from day 4": {"since": day(4)}, "active from day 4": {"state": "active", "since": day(4)},
+        "no date": {"since": "31.12.2026"}}.items()}
+    want = {"depleted": [2, 3, 4], "active": [1, 6], "made up": [1, 2, 3, 4, 5, 6], "deleted": [5], "deleted from today": [5],
+            "deleted from tomorrow": [], "Aramo depleted": [2],
+            "depleted from day 10": [2], "depleted from day 9": [], "depleted from day 30": [2, 3, 4],
+            "uploaded from day 5": [1, 2, 3, 4, 5, 6], "uploaded from day 4": [6], "active from day 4": [6], "no date": [1, 2, 3, 4, 5, 6]}
+    check("34 Deposits page: all, active, depleted, deleted, with a system name and with a date (that day included)",
+          everything == [1, 2, 3, 4, 5, 6] and got == want, {k: (v, want[k]) for k, v in got.items() if v != want[k]} or f"{len(got)} filters")
+    _, page = found(commander="Ada", state="depleted", since=day(25))
+    _, whole = found(commander="Ada")
+    check("34 column Depleted with the day of the mark; the choice stays in the form and in the way back of a delete; 'Delete all' only beside the unfiltered list",
+          "<th>Depleted</th>" in plain and f"<span class=warn>{day(10)}</span>" in plain and "<span class=warn>yes</span>" in plain
+          and '<option value="depleted" selected>' in page and f'type="date" value="{day(25)}"' in page
+          and f'commander=Ada&amp;state=depleted&amp;since={day(25)}&amp;medal="' in page
+          and "/delete-deposits" in whole and "/delete-deposits" not in page)
+
+    # (number, rigs, location, depleted, deleted) on one body; latitude 1 degree apart.
+    medals = [(1, 4, 1, 0, 0), (2, 6, 1, 1, 0), (3, 5, 2, 0, 0), (4, 7, 2, 0, 1), (5, 7, 3, 0, 0), (6, 3, 4, 0, 0)]
+    requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(n, "Medal", 1 if depleted else None, body="Medal body", latitude=20.0 + n, rigs=rigs, location=location, material="Ruby")
+        for n, rigs, location, depleted, _ in medals] + [spot(9, "Plain", rigs=3)]})
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+        conn.execute("UPDATE deposit SET deleted_time = ? WHERE latitude = 24", (day(0) + " 00:00:00.000000",))
+
+    def medal_page(**params):
+        """(system line's medal, [(location's colour, location, rigs, own medal)])"""
+        text = requests.get(admin + "/deposits", params={"q": "Medal body", **params}, auth=auth, timeout=10).text
+        line = re.search(r'<summary><b>Medal</b>(?:<span class="medal (\w+)" title="\d+ rigs">(\d)</span>)?', text)
+        return line and line.groups(), sorted(re.findall(
+            r'<b class="(\w*)">(\d)</b></td><td class="mono">(?:<span class="medal (\w+)" title="\d rigs">)?(\d)', text))
+
+    line, found_rows = medal_page()
+    check("34 medals: system and location of their best spot neither depleted nor deleted; own one on each such spot; 3 rigs none, 7 gold",
+          line == ("gold", "7") and found_rows == sorted([("bronze", "1", "bronze", "4"), ("bronze", "1", "", "6"), ("silver", "2", "silver", "5"),
+                                                          ("silver", "2", "", "7"), ("gold", "3", "gold", "7"), ("", "4", "", "3")])
+          and "medal" not in re.search(r"<summary><b>Plain</b>.*?</summary>", found()[1])[0], f"{line}, {found_rows}")
+    narrow = [medal_page(medal="bronze"), medal_page(state="deleted"), medal_page(since=day(-1))]
+    check("34 medals do not follow the filter: bronze only, deleted only: the system stays gold, location 2 silver",
+          narrow == [(("gold", "7"), [("bronze", "1", "bronze", "4")]), (("gold", "7"), [("silver", "2", "", "7")]), (None, [])], narrow)
+    check("34 column Lat, Lon with 4 decimals", "<th>Lat, Lon</th>" in plain and '<td class="mono">1.0000, 5.0000</td>' in plain)
+    by_medal = {m: sorted(r[3] for r in medal_page(medal=m)[1]) for m in ("gold", "silver", "bronze", "tin")}
+    by_medal["gold active"] = sorted(r[3] for r in medal_page(medal="gold", state="active")[1])
+    check("34 filter gold, silver, bronze; with the state; another word: all",
+          by_medal == {"gold": ["6", "7", "7"], "silver": ["5"], "bronze": ["4"], "tin": ["3", "4", "5", "6", "7", "7"], "gold active": ["7"]}, by_medal)
+    # 2,000,000 m radius: 1 degree of latitude = 34,906.585 m.
+    made = {m: requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(50, f"Near {m}"), {**spot(50, f"Near {m}"), "latitude": 50.0 + m / 34906.585}]}).json()["new"] for m in (119, 121)}
+    east = {m: requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(60, f"East {m}"), {**spot(60, f"East {m}"), "longitude": 5.0 + m / 34906.585 / math.cos(math.radians(60))}]}).json()["new"]
+        for m in (119, 121)}
+    other = requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(70, "Same place"), {**spot(70, "Same place"), "material": "Ruby"}, {**spot(70, "Same place"), "body": "Same place b"}]}).json()["new"]
+    check("34 same spot: 119 m apart one row, 121 m two, north and east; another material or body at the same place: its own row",
+          made == east == {119: 1, 121: 2} and other == 3, f"{made}, {east}, {other}")
+    from rs_core import medal, palette
+    style = requests.get(admin + "/login", timeout=10).text
+    theirs = {name: getattr(palette, name.upper()) for name in ("bronze", "silver", "gold")}
+    check("34 medals and colours are those of the installed plugin",
+          [medal.colour(n) for n in range(3, 8)] == [None, theirs["bronze"], theirs["silver"], theirs["gold"], theirs["gold"]]
+          and all(f".medal.{name} {{ background: {colour}; }}" in style for name, colour in theirs.items()), theirs)
+    stop_server(proc)
+
+
 def rows(db):
     """Server deposits: dicts with body, material, lat, lon, radius, rigs, depleted, spotter, density, amount, rev."""
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -753,12 +920,12 @@ def metres(radius, a_lat, a_lon, b_lat, b_lon):
 
 def near(radius, a_lat, a_lon, b_lat, b_lon):
     if radius:
-        return metres(radius, a_lat, a_lon, b_lat, b_lon) <= 100.0
+        return metres(radius, a_lat, a_lon, b_lat, b_lon) <= 120.0
     return (round(a_lat, 4), round(a_lon, 4)) == (round(b_lat, 4), round(b_lon, 4))
 
 
 def row_of(bookmark, table):
-    """The server rows a bookmark maps to: same body + material within 100 m."""
+    """The server rows a bookmark maps to: same body + material within 120 m."""
     return [r for r in table if r["body"] == bookmark["body"] and r["material"] == bookmark["material"]
             and near(bookmark["planet_radius"] or r["radius"], bookmark["latitude"], bookmark["longitude"],
                      r["lat"], r["lon"])]
@@ -1086,12 +1253,12 @@ def main():
     table = [r for r in rows(db) if r["spotter"] != "Jack Sparrow"]
     check("6 Alice: plugin status", status.startswith(f"{len(marks)} bookmarks uploaded"), status)
     unmatched = [m["id"] for m in marks if not row_of(m, table)]
-    check("6 every uploaded bookmark has a row on its body + material within 100 m", not unmatched,
+    check("6 every uploaded bookmark has a row on its body + material within 120 m", not unmatched,
           f"{len(marks)} bookmarks, {len(table)} rows, unmatched ids {unmatched[:10]}")
     close = [(a["id"], b["id"]) for i, a in enumerate(table) for b in table[i + 1:]
              if a["body"] == b["body"] and a["material"] == b["material"]
              and near(a["radius"] or b["radius"], a["lat"], a["lon"], b["lat"], b["lon"])]
-    check("6 no two rows of one body + material within 100 m", not close, str(close[:10]))
+    check("6 no two rows of one body + material within 120 m", not close, str(close[:10]))
     check("6 every new row spotted by Alice", all(r["spotter"] == "Alice" for r in table),
           str({r["spotter"] for r in table}))
     all_revs = [r["rev"] for r in rows(db)]
@@ -1111,7 +1278,7 @@ def main():
     # 7. Alice resends everything.
     n_rows, max_rev = len(rows(db)), max(r["rev"] for r in rows(db))
     revs_before = {r["id"]: r["rev"] for r in rows(db)}
-    # Rows 2+ bookmarks map to (bookmarks within 100 m of each other): each resend writes both, the row's
+    # Rows 2+ bookmarks map to (bookmarks within 120 m of each other): each resend writes both, the row's
     # values alternate and its rev rises. Every other row keeps its rev.
     shared = collections.Counter(r["id"] for m in marks for r in row_of(m, table))
     clustered = {row_id for row_id, n in shared.items() if n > 1}
@@ -1130,7 +1297,7 @@ def main():
           len(rows(db)) == n_rows and all(r["spotter"] == "Alice" for r in table), status)
 
     # 9. Bob marks X depleted; changes Y's rigs, density and moves it 50 m. X, Y, Z: bookmarks alone on
-    # their row, not depleted, with a planet radius (50 m must stay inside the 100 m match).
+    # their row, not depleted, with a planet radius (50 m must stay inside the 120 m match).
     hits = {m["id"]: tuple(r["id"] for r in row_of(m, table)) for m in marks}     # row_of once: 2500 x 2500
     shared = collections.Counter(hits.values())
     single = [m for m in marks if len(hits[m["id"]]) == 1 and not m["depleted"] and m["planet_radius"]
@@ -2266,6 +2433,7 @@ def main():
     admin_invite_checks(first_env, admin_port)
     return_checks(first_env)
     migration_checks(first_env, admin_port)
+    deposits_filter_checks(first_env, admin_port)
 
     # 20. Fuzz: 110 requests with mutated entries (Frank's key), 100 junk bodies before the key check.
     rng = random.Random(20261213)

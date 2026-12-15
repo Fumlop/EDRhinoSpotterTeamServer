@@ -1,0 +1,153 @@
+// E2E: the new key and its one-time link in a real browser (headless Edge, mouse clicks over CDP).
+//
+//     node e2e/new_key_browser.mjs        (Node 22+, .venv, Microsoft Edge)
+//
+// Own server and db in e2e/out/new_key_browser/; report.txt and screenshots there. Exit 1 on FAIL.
+// Ways it can fail: one wrong click replaces a key; the CSP blocks the scripts; the copy button copies
+// nothing or something else; the link shows no key, needs a click, or still opens the second time;
+// a chat preview uses it up. Not covered: other browsers, a phone, https.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const OUT = path.join(REPO, 'e2e', 'out', 'new_key_browser');
+const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const PASSWORD = 'e2e-Browser-u3Wm7Kx';
+const TEAM_URL = 'https://team.example/submit';
+const lines = [];
+let failed = 0;
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const check = (name, ok, detail = '') => {
+  failed += !ok;
+  lines.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  [${detail}]` : ''}`);
+  console.log(lines.at(-1));
+};
+const freePort = () => new Promise(done => {
+  const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)); });
+});
+const until = async (what, test) => {
+  for (let i = 0; i < 100; i++) { try { const got = await test(); if (got) return got; } catch { } await sleep(100); }
+  throw new Error(`timeout: ${what}`);
+};
+
+fs.rmSync(OUT, { recursive: true, force: true });
+fs.mkdirSync(OUT, { recursive: true });
+const [port, adminPort, cdp] = [await freePort(), await freePort(), await freePort()];
+fs.writeFileSync(path.join(OUT, 'run.env'), `ADMIN_PASSWORD=${PASSWORD}\nADMIN_PORT=${adminPort}\nTEAM_URL=${TEAM_URL}\n`);
+const server = spawn(path.join(REPO, '.venv/Scripts/python.exe'),
+  ['-m', 'uvicorn', 'deposits_server:app', '--host', '127.0.0.1', '--port', port], {
+    cwd: REPO, stdio: 'ignore',
+    env: { ...process.env, DEPOSITS_ENV: path.join(OUT, 'run.env'), DEPOSITS_DB: path.join(OUT, 'run.db'), PID_FILE: path.join(OUT, 's.pid'),
+      LOG_DIR: path.join(OUT, 'logs'), TEAMSERVER_RELEASES: 'http://127.0.0.1:9' } });
+const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', `--remote-debugging-port=${cdp}`, `--user-data-dir=${path.join(OUT, 'profile')}`,
+  '--window-size=1280,800', 'about:blank'], { stdio: 'ignore' });
+const admin = `http://127.0.0.1:${adminPort}`;
+
+try {
+  await until('server', async () => (await fetch(`${admin}/login`)).ok);
+  const { webSocketDebuggerUrl } = await until('browser', async () => (await fetch(`http://127.0.0.1:${cdp}/json/version`)).json());
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  await new Promise(done => ws.addEventListener('open', done));
+  const waiting = new Map(), blocked = [];
+  let id = 0;
+  ws.addEventListener('message', ({ data }) => {
+    const got = JSON.parse(data);
+    if (waiting.has(got.id)) { waiting.get(got.id)(got); waiting.delete(got.id); }
+    if (got.method === 'Log.entryAdded' && got.params.entry.source === 'security') blocked.push(got.params.entry.text.slice(0, 120));
+  });
+  const send = (method, params = {}, sessionId) => new Promise((done, fail) => {
+    waiting.set(++id, got => got.error ? fail(new Error(`${method}: ${got.error.message}`)) : done(got.result));
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+
+  // A browser of its own: no cookies of another one.
+  const person = async () => {
+    const { browserContextId } = await send('Target.createBrowserContext');
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    const to = (method, params) => send(method, params, sessionId);
+    for (const domain of ['Page', 'Runtime', 'Log']) await to(`${domain}.enable`);
+    const run = async expression => (await to('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
+    const self = {
+      run, clicks: 0,
+      go: async url => { await to('Page.navigate', { url }); await sleep(900); },
+      text: () => run('document.body.innerText'),
+      code: () => run("[...document.querySelectorAll('.key code')].at(-1)?.textContent"),
+      shot: async name => fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from((await to('Page.captureScreenshot')).data, 'base64')),
+      // A mouse click on the visible element with this text.
+      click: async (selector, text) => {
+        const at = await run(`(() => { const e = [...document.querySelectorAll('${selector}')].find(e => e.textContent.trim() === '${text}' && e.checkVisibility());
+          if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+        if (!at) throw new Error(`not visible: ${text}`);
+        for (const type of ['mousePressed', 'mouseReleased']) await to('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
+        self.clicks++;
+        await sleep(900);
+      } };
+    return self;
+  };
+  // What the copy command took; the event is stopped, so this PC's clipboard stays as it is.
+  const watchCopy = who => who.run("document.addEventListener('copy', e => { window.taken = getSelection().toString().trim(); e.preventDefault(); })");
+  const visible = (who, text) => who.run(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '${text}' && b.checkVisibility())`);
+  const submit = async key => (await fetch(`http://127.0.0.1:${port}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ access_key: key, deposits: [] }) })).status;
+
+  const boss = await person();
+  await boss.go(`${admin}/login`);
+  await boss.run(`document.querySelector('input[type=password]').value = '${PASSWORD}'; document.querySelector('form').requestSubmit()`);
+  await sleep(900);
+  await boss.go(`${admin}/commanders`);
+  await boss.run("document.querySelector('#new-name').value = 'Pilot'");
+  await boss.click('button', 'Add and show key');
+  const first = await boss.code();
+  await boss.go(`${admin}/commanders`);
+  const onCard = await visible(boss, 'Replace the key') || (await boss.text()).includes('New key...');
+  boss.clicks = 0;
+  await boss.click('button', 'show');
+  const beforeOpen = await visible(boss, 'Replace the key');
+  await boss.click('summary', 'New key...');
+  await boss.shot('1-question');
+  check('1 nothing to replace a key on the card; under the shown key it is folded; the old key still works before the last click',
+    !onCard && !beforeOpen && await visible(boss, 'Replace the key') && await submit(first) === 200);
+  await boss.click('button', 'Replace the key');
+  const link = await boss.code();
+  await boss.shot('2-link');
+  check('2 three clicks from the card: a link, not the key; the old key is dead', boss.clicks === 3 && /\/key\/[\w-]{43}$/.test(link)
+    && !/[0-9a-f]{64}/.test(await boss.run('document.documentElement.outerHTML')) && await submit(first) === 401, `${boss.clicks} clicks`);
+  await watchCopy(boss);
+  await boss.click('button', 'Copy');
+  check('3 Copy takes exactly the link and says Copied', await boss.run('window.taken') === link && await visible(boss, 'Copied'));
+
+  const preview = await (await fetch(link, { headers: { 'User-Agent': 'Discordbot/2.0' } })).text();
+  const pilot = await person();
+  await pilot.go(link);
+  await sleep(500);
+  const key = await pilot.code();
+  await pilot.shot('3-key');
+  check('4 after a chat preview: opened in another browser, without a login or a click, the key is there and works',
+    !/[0-9a-f]{64}/.test(preview) && pilot.clicks === 0 && /^[0-9a-f]{64}$/.test(key ?? '') && key !== first && await submit(key) === 200);
+  await watchCopy(pilot);
+  await pilot.click('button', 'Copy');
+  const url = await pilot.run('window.taken');
+  await pilot.click('button', 'Copy');                    // the first one now says Copied
+  check('5 two copy buttons: exactly the server URL, exactly the key', url === TEAM_URL && await pilot.run('window.taken') === key
+    && await pilot.run("[...document.querySelectorAll('.copy')].every(b => b.textContent === 'Copied')"), url);
+  const other = await person();
+  const ended = [];
+  for (const who of [other, pilot]) { await who.go(link); ended.push(/link not valid/i.test(await who.text())); }
+  await other.shot('4-dead-link');
+  check('6 opened again, by someone else and by the same person: not valid', ended.every(Boolean), ended.join());
+  check('7 the browser blocked nothing (CSP)', blocked.length === 0, blocked.join(' | '));
+  await boss.go(`${admin}/deposits?state=depleted&since=2026-12-01`);
+  await boss.shot('5-deposits');
+} catch (error) {
+  check('harness ran to the end', false, error.message);
+} finally {
+  edge.kill();
+  server.kill();
+}
+fs.writeFileSync(path.join(OUT, 'report.txt'), `new key in a browser  ${new Date().toISOString()}\n${lines.length - failed}/${lines.length} passed\n\n${lines.join('\n')}\n`);
+console.log(`${lines.length - failed}/${lines.length} passed`);
+process.exit(failed ? 1 : 0);

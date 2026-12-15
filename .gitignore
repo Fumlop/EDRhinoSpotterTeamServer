@@ -4,6 +4,8 @@ ed_deposits.db*
 backups/
 # Databases received by an upload link.
 migration/
+# Databases received another way, for the rehearsal.
+migrate/
 .env
 *.pem
 # Lightsail server: install and admin scripts.
