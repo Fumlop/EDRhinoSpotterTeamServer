@@ -324,6 +324,13 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     and lands on the kept deposit in the plugin. Also: admin page on 127.0.0.1, where a link would open for nobody else:
     the key has to be shown, the card must not wait for a link. Not covered: a server restart during a full download
     (the pages left then list the deleted ones).
+36. Blacklisted systems, own server and db, 4 per page. Ways it can fail: a spot there in a full download, a later one, as
+    deleted (it carries the coordinates), or in the uploader's own download; a page of only hidden spots ends the
+    download or never ends it; another case of the name, only the address, or an upload without an address gets
+    through; a system whose name only begins the same is hidden; the upload is refused, so the plugin shows an error;
+    taken off the list, the spots never come, or come while another entry still hides them; a typo is taken
+    silently; a stranger adds or reads entries; the list is gone after a restart. Not covered: plugins that got a spot
+    before (they keep it, by decision); a download running at the moment of the change.
 34. Filters of the Deposits page, own server and db. Ways it can fail: a deleted deposit listed as
     active or depleted; a mark without a time left out; the first day of *From* left out; the date
     compared with the upload for depleted ones; the filter lost after a delete; *Delete all* (every

@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (2.0.1) without
+How to bring a running team server to the newest release (2.1.0) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -33,6 +33,8 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 
 | Release | Database change | Done by |
 |---|---|---|
+| 2.1.0 | table `blacklist`; `db_version` = `2.1.0` | `upgrade` |
+| 2.0.1 | none | - |
 | 2.0.0 | tables `admin_login`, `admin_session`; `db_version` = `2.0.0` | `upgrade` |
 | 1.0.0 | `deposit.planet_radius`, `rev`, `system_address`, `mined_again_time`; duplicate rows merged; table `upload_token` | `upgrade`, server start |
 | 1.1.0 | `deposit.deleted_time`, `commander.role`; table `setting` | `upgrade`, server start |
@@ -175,6 +177,8 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
   or when the commander deletes `upload_data.json` (plugin docs/UPLOAD.md).
 - A release before 2.0.0 does not start on a 2.0.0 database ("run upgrade"): restore the backup as
   above. Logins of further admins made after the update are lost with it.
+- A release before 2.1.0 does not start on a 2.1.0 database, and knows no blacklist: going back shares the
+  deposits in those systems.
 - Never run an old release's `install` or `upgrade` on a 1.5.0 database: a
   1.4.0 server refuses it with "run upgrade", and 1.4.0's `upgrade` adds empty
   old columns, so roles and terrain go missing. Restore the backup instead.

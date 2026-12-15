@@ -192,6 +192,22 @@ try {
       && got.systems === 4 && got.rows === 6 && got.buttons === 5 && got.medals === '1101' && got.columns.length === 1 && (width < 1000 || got.counts.length === 1 && !got.wide) && got.over.length === 0
       && got.wrapped === 0 && got.line[' ABC 1 c'.padStart(9, '6')] <= 50 && got.line['Eme 5 b'] <= 50, JSON.stringify(got));
   }
+  await boss.size(1440, 800);
+  await boss.go(`${site}/blacklist`);
+  await boss.run("document.querySelector('#name').value = 'eme'");
+  await boss.click('button', 'Add');
+  const listed = await boss.text();
+  await boss.click('summary', 'Remove...');
+  await boss.shot('6-blacklist');
+  const asked = await visible(boss, 'Remove and share') && (await boss.text()).includes('gets its deposits (1)');
+  await boss.go(`${site}/deposits?since=2026-01-01`);
+  const badged = await boss.run("[...document.querySelectorAll('.sys')].filter(e => e.innerText.includes('BLACKLISTED')).map(e => e.querySelector('b').textContent).join()");
+  await boss.shot('6-deposits');
+  await boss.go(`${site}/blacklist`);
+  await boss.click('summary', 'Remove...');
+  await boss.click('button', 'Remove and share');
+  check('9 blacklist: add by name, the hidden deposit is counted, BLACKLISTED on Deposits; removed only by a second click that says what it shares',
+    /1 deposit\b/.test(listed) && asked && badged === 'Eme' && (await boss.text()).includes('No system on the list'), badged);
 } catch (error) {
   check('harness ran to the end', false, error.message);
 } finally {

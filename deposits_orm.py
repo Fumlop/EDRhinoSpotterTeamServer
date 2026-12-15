@@ -281,6 +281,19 @@ class Deposit(Declarative_Base):
                 f'({self.latitude}, {self.longitude}) {self.material.name}>')
 
 
+class Blacklist(Declarative_Base):
+    """A system whose deposits no download gives out (deposits_util.blacklisted_systems):
+    by name, by journal SystemAddress, or both; at least one is set."""
+    __tablename__ = 'blacklist'
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name:           Mapped[str | None] = mapped_column(String(100), nullable=True)
+    address:        Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Naive UTC.
+    added_time:     Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+
+
 class UploadToken(Declarative_Base):
     """Short-lived key the server hands out in a 200 answer; the plugin sends it instead of
     the access key."""
@@ -308,7 +321,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.0.0'
+DB_VERSION = '2.1.0'
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.

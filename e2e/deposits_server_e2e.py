@@ -821,7 +821,7 @@ def migration_checks(first_env, admin_port):
 
     moved = {**env, "DEPOSITS_DB": os.path.join(folder, files[0]), "PORT": str(free_port())}
     code, text = cli("upgrade", env=moved)
-    check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.0.0" in text, text.strip()[-200:])
+    check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.1.0" in text, text.strip()[-200:])
 
 
 def download_checks(first_env, admin_port):
@@ -831,7 +831,7 @@ def download_checks(first_env, admin_port):
     for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
         env.pop(name, None)
     os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
-    _, base = start_server(EXAMPLE, env, "download.log")
+    proc, base = start_server(EXAMPLE, env, "download.log")
     wait_for(lambda: log_text("download.log").count("admin UI on"), 10)
     key = re.search(r"[0-9a-f]{64}", cli("add", "Ada", env=env)[1])[0]
     mark = {"depleted": True, "depleted_at": f"{datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3):%Y-%m-%dT%H:%M:%SZ}"}
@@ -893,6 +893,109 @@ def download_checks(first_env, admin_port):
     check("35 admin page on 127.0.0.1 (nobody else could open a link): add, show and new key give the key itself, no link, card ACTIVE",
           f"<code>{added}</code>" in again and works == [401, 200] and "/key/" not in again and "LINK" not in home
           and "Add and show key" in home and other not in home, works)
+    stop_server(proc)
+
+
+def blacklist_checks(first_env, admin_port):
+    """36. Systems on the blacklist: in no download, for admins only. Own db, 4 per page."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Black-" + "t8Rw2Vn6Jc"
+    env = {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(OUT, "blacklist", "ed_deposits.db"), "PAGE": "4"}
+    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
+        env.pop(name, None)
+    os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
+    proc, base = start_server(EXAMPLE, env, "blacklist.log")
+    wait_for(lambda: log_text("blacklist.log").count("admin UI on"), 10)
+    ada, bob = (re.search(r"[0-9a-f]{64}", cli("add", name, env=env)[1])[0] for name in ("Ada", "Bob"))
+    core, other = 10477373803, 2 ** 53 + 1                     # the second one is not exact as a float
+
+    def send(key, *spots, **more):
+        answer = requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": list(spots), **more})
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    def spot(n, system, **over):
+        return {**entry(f"{system} {n}", float(n), 5.0, system=system), **over}
+
+    def pages(key, after=0, features=("deleted",)):
+        """(latitudes sent, whole text, rev at the end) of all pages."""
+        got, text = [], ""
+        for _ in range(50):
+            answer = send(key, after=after, features=list(features))
+            got += answer["deposits"]
+            text += json.dumps(answer)
+            after = answer["rev"]
+            if not answer["more"]:
+                return sorted(int(d["latitude"]) for d in got), text, after
+        raise AssertionError("more pages without an end")
+
+    _, auth = admin_login(admin, password)
+
+    def press(path, login=auth, site="same-origin", **data):
+        return requests.post(admin + path, data=data, auth=login, headers={"Sec-Fetch-Site": site}, timeout=10, allow_redirects=False)
+
+    def db(sql, *values):
+        with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+            return conn.execute(sql, values).fetchall()
+
+    def remove(name=None, address=None):
+        return press(f"/blacklist/{db('SELECT id FROM blacklist WHERE name IS ? AND address IS ?', name, address)[0][0]}/remove")
+
+    # Pages of 4: the first two hold only Core spots.
+    send(ada, *[spot(n, "Core", system_address=core) for n in range(1, 9)], spot(9, "Core B"), spot(10, "Farm", system_address=other),
+         spot(11, "Farm"), spot(12, "Open"), spot(13, "Core", body="Core old", system_address=None))
+    everything, _, seen = pages(bob)
+    added = press("/blacklist", name="  cORE ")
+    full = {who: pages(key) for who, key in (("Ada", ada), ("Bob", bob))}
+    check("36 on the list by name, other case: in nobody's full download, not the uploader's either; a page of only hidden ones ends nothing; 'Core B' stays",
+          everything == list(range(1, 14)) and added.status_code == 303 and all(got[0] == [9, 10, 11, 12] for got in full.values())
+          and '"Core"' not in full["Bob"][1], {who: got[0] for who, got in full.items()})
+    late = send(ada, spot(14, "Core", system_address=core), spot(15, "Open"))
+    db("UPDATE deposit SET deleted_time = '2026-12-14 22:00:00.000000', rev = (SELECT max(rev) + 1 FROM deposit) WHERE latitude = 3")
+    marked = send(bob, spot(1, "Core", system_address=core, depleted=True, depleted_at=None))
+    delta, text, seen = pages(bob, seen)
+    check("36 new, changed and deleted spots there: stored, the plugin gets its normal answer, none in the next download, not as deleted either",
+          late["new"] == 2 and marked["changed"] == 1 and delta == [15] and '"Core"' not in text
+          and db("SELECT count(*) FROM deposit d JOIN system s ON s.id = d.system_id WHERE s.name = 'Core'")[0][0] == 10, f"{late['new']} new, {marked['changed']} changed, {delta}")
+
+    press("/blacklist", address=str(other))
+    by_address = pages(bob)[0]
+    page = requests.get(admin + "/blacklist", auth=auth, timeout=10).text
+    check("36 by address only: also the same system sent without an address; the page names the system and counts what is hidden",
+          by_address == [9, 12, 15] and f'<span class="dim">Farm</span></td><td class="mono">{other}</td>' in page
+          and ">2 deposits</a>" in page and ">9 deposits</a>" in page, by_address)
+    deposits_page = requests.get(admin + "/deposits", auth=auth, timeout=10).text
+    badges = {name: "BLACKLISTED" in line for name, line in re.findall(r"<summary><b>(.*?)</b>(.*?)</summary>", deposits_page)}
+    check("36 Deposits page: admins see the spots, the system says BLACKLISTED", badges == {"Core": True, "Core B": False, "Farm": True, "Open": False}, badges)
+
+    press("/blacklist", name="Core", address=str(core))
+    remove("cORE")
+    still = pages(bob, seen)[0]
+    remove("Core", core)
+    back, text, _ = pages(bob, seen)
+    revs = db("SELECT count(*), count(DISTINCT rev) FROM deposit")[0]
+    check("36 removed: nothing while another entry still hides it; then every spot of it comes with the next download, the deleted one as deleted",
+          still == [] and back == [1, 2, 3, 4, 5, 6, 7, 8, 13, 14] and text.count('"deleted": true') == 1 and revs[0] == revs[1], f"{still}, {back}, {revs}")
+
+    before = db("SELECT count(*) FROM blacklist")
+    refused = {what: press("/blacklist", **data) for what, data in {
+        "empty": {}, "spaces": {"name": "  ", "address": " "}, "long": {"name": "x" * 65}, "control": {"name": "a\u202eb"},
+        "word": {"address": "12a"}, "minus": {"address": "-5"}, "big": {"address": str(2 ** 63)}, "arabic digits": {"address": "\u0661\u0662"},
+        "twice": {"address": str(other)}}.items()}
+    strangers = [press("/blacklist", login=None, name="Nobody").headers.get("Location"), press("/blacklist", site="cross-site", name="Nobody").status_code,
+                 requests.get(admin + "/blacklist", timeout=10, allow_redirects=False).headers.get("Location")]
+    check("36 refused: nothing entered, names and addresses that are none, the same entry twice; without a login, from another site",
+          all(r.status_code == 200 and 'class="bad"' in r.text for r in refused.values()) and strangers == ["/login", 403, "/login"]
+          and db("SELECT count(*) FROM blacklist") == before, {w: r.status_code for w, r in refused.items()} | {"strangers": strangers})
+    press("/blacklist", name="<b>Sol</b>")
+    page = requests.get(admin + "/blacklist", auth=auth, timeout=10).text
+    check("36 a name is shown as text; no deposit there yet is said", "&lt;b&gt;Sol" in page and "<b>Sol" not in page and "none yet" in page)
+
+    stop_server(proc)
+    proc, base = start_server(EXAMPLE, env, "blacklist2.log")
+    log = log_text("blacklist.log")
+    check("36 the list outlives a restart; the log names each change", set(pages(bob)[0]).isdisjoint({10, 11})
+          and "blacklist: 'cORE', address None added" in log and "removed, 10 deposits shared again" in log and "Traceback" not in log)
+    stop_server(proc)
 
 
 def deposits_filter_checks(first_env, admin_port):
@@ -1233,8 +1336,8 @@ def main():
         roles = {r[0] for r in conn.execute("SELECT r.name FROM commander c JOIN role r ON r.id = c.role_id")}
         version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
         logins = conn.execute("SELECT count(*) FROM admin_login").fetchone()[0]
-    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.0.0",
-          roles == {"user"} and logins == 0 and version == [("2.0.0",)], f"{roles} {version}")
+    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.1.0",
+          roles == {"user"} and logins == 0 and version == [("2.1.0",)], f"{roles} {version}")
     cli("upgrade", env=env)
     check("2 second upgrade: revs unchanged", [r["rev"] for r in rows(db)] == revs, str([r["rev"] for r in rows(db)]))
 
@@ -1286,9 +1389,9 @@ def main():
           early.returncode != 0 and "deposits_cli.py upgrade" in early.stderr and "move deposit.terrain" in early.stderr,
           early.stderr.strip()[-200:])
     code, said = cli("upgrade", env=mig_env)
-    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.0.0",
+    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.1.0",
           code == 0 and "1 same-named systems split off" in said and "1 split off per system" in said
-          and "db_version: before 1.5.0 -> 2.0.0" in said, said.strip().replace("\n", " | ")[-400:])
+          and "db_version: before 1.5.0 -> 2.1.0" in said, said.strip().replace("\n", " | ")[-400:])
     with sqlite3.connect(v14_db) as conn:
         systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
         bodies = conn.execute("SELECT b.name, s.address FROM body b JOIN system s ON s.id = b.system_id "
@@ -1303,8 +1406,8 @@ def main():
     with sqlite3.connect(v14_db) as conn:
         again_rows = conn.execute("SELECT count(*) FROM deposit").fetchone()[0]
         again_systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
-    check("3b db_version 2.0.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
-          version == [("2.0.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
+    check("3b db_version 2.1.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
+          version == [("2.1.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
           and again_rows == 4 and again_systems == systems, f"{version} {again.strip()[-120:]!r} {again_rows}")
     check("3b systems: E2E Mig twice (7001, 7002), E2E Mig NoAddr without",
           systems == [("E2E Mig", 7001), ("E2E Mig", 7002), ("E2E Mig NoAddr", None)], str(systems))
@@ -2540,6 +2643,7 @@ def main():
     migration_checks(first_env, admin_port)
     deposits_filter_checks(first_env, admin_port)
     download_checks(first_env, admin_port)
+    blacklist_checks(first_env, admin_port)
 
     # 20. Fuzz: 110 requests with mutated entries (Frank's key), 100 junk bodies before the key check.
     rng = random.Random(20261213)

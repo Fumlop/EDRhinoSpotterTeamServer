@@ -1,6 +1,6 @@
 """Update of a released server to this checkout, with its own deposits_update.py and install script.
 
-    python e2e/update_e2e.py        Windows, Python 3.13+, git tags v1.5.0 and v1.6.2, PyPI; about 2 min
+    python e2e/update_e2e.py        Windows, Python 3.13+, git tags v1.5.0, v1.6.2, v2.0.1, PyPI; about 3 min
 
 How it can fail: the install script calls an older database current and the new server does not start;
 the upgrade loses a commander or a key; .env replaced; a second run upgrades again; install.sh
@@ -50,7 +50,7 @@ def release_server(archive):
         def do_GET(self):
             if self.path == '/releases/latest':
                 self.send_response(302)
-                self.send_header('Location', '/releases/tag/v2.0.0')
+                self.send_header('Location', '/releases/tag/v2.1.0')
                 self.end_headers()
                 return
             self.send_response(200)
@@ -134,9 +134,9 @@ def update(tag, script, env, archive):
     run = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True, errors='replace')
     after = state(db)
     ok, why = starts(folder, env, port)
-    label = f'{tag} -> 2.0.0, {script}'
+    label = f'{tag} -> 2.1.0, {script}'
     check(f'{label}: exit 0, database upgraded, the new server starts',
-          run.returncode == 0 and before[0] != '2.0.0' and after[0] == '2.0.0' and ok,
+          run.returncode == 0 and before[0] != '2.1.0' and after[0] == '2.1.0' and ok,
           f'[exit {run.returncode}, {before[0]} -> {after[0]}] {why}')
     check(f'{label}: both commanders with their keys, .env unchanged',
           len(before[1]) == 2 and after[1] == before[1] and (folder / '.env').read_bytes() == settings)
@@ -156,7 +156,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if k not in ('DEPOSITS_ENV', 'DEPOSITS_DB', 'PID_FILE')}
     env |= {'TEAMSERVER_RELEASES': release_server(archive), 'PYTHONUTF8': '1'}
 
-    for tag, script in (('v1.6.2', 'install.bat'), ('v1.5.0', 'install.bat'),
+    for tag, script in (('v2.0.1', 'install.bat'), ('v2.0.1', 'install.sh'),
+                        ('v1.6.2', 'install.bat'), ('v1.5.0', 'install.bat'),
                         ('v1.6.2', 'install.sh'), ('v1.5.0', 'install.sh')):
         update(tag, script, env, archive)
 
