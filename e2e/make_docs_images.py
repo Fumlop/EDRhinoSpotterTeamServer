@@ -79,7 +79,7 @@ def main():
     env_file = os.path.join(OUT, "docs.env")
     pathlib.Path(env_file).write_text(f"ADMIN_PASSWORD={PASSWORD}\nADMIN_PORT={admin_port}\n", encoding="utf-8")
     env = {**os.environ, "DEPOSITS_ENV": env_file, "DEPOSITS_DB": os.path.join(OUT, "docs.db"),
-           "PID_FILE": os.path.join(OUT, "server.pid")}
+           "PID_FILE": os.path.join(OUT, "server.pid"), "LOG_DIR": os.path.join(OUT, "logs")}
     log = open(os.path.join(OUT, "server.log"), "w", encoding="utf-8")
     server = subprocess.Popen([VPY, "-m", "uvicorn", "deposits_server:app", "--host", "127.0.0.1", "--port", str(port)],
                               cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)

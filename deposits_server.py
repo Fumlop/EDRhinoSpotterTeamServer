@@ -20,12 +20,13 @@ import sqlalchemy.orm
 
 import deposits_admin
 import deposits_config
+import deposits_log
 import deposits_orm
 import deposits_update
 import deposits_util
 
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+logging.basicConfig(level=logging.INFO, format=deposits_log.FORMAT)
 logger = logging.getLogger('deposits_server')
 
 if deposits_orm.create_if_empty():
@@ -80,9 +81,11 @@ def _update_check():
 
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
-    """uvicorn start: server.pid (read by deposits_update.py apply), backups, update check,
-    admin UI when ADMIN_PASSWORD is set. Not on import: deposits_cli import and tests import
-    this module."""
+    """uvicorn start: log files, server.pid (read by deposits_update.py apply), backups, update
+    check, admin UI when ADMIN_PASSWORD is set. Not on import: deposits_cli import and tests
+    import this module."""
+    deposits_log.start()
+
     with open(deposits_update.PID_FILE, 'w', encoding='utf-8') as pid:
         pid.write(str(os.getpid()))
 

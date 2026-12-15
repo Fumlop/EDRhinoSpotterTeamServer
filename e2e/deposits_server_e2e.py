@@ -110,9 +110,26 @@ def wait_for(cond, timeout):
     return cond()
 
 
+def log_dir(log_name):
+    """LOG_DIR of the server started with `log_name`."""
+    return os.path.join(OUT, log_name + ".d")
+
+
+def log_text(log_name):
+    """What that server logged: its console output (start, crash), then its log files."""
+    folder = log_dir(log_name)
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    text = ""
+    for path in [os.path.join(OUT, log_name)] + [os.path.join(folder, name) for name in names]:
+        with open(path, encoding="utf-8") as f:
+            text += f.read()
+    return text
+
+
 def start_server(cwd, env, log_name):
     """uvicorn deposits_server:app from `cwd` on a free port; the base URL once /health or / answers."""
     port = free_port()
+    env = dict(env, LOG_DIR=log_dir(log_name))              # never the repo's logs/
     log = open(os.path.join(OUT, log_name), "a", encoding="utf-8")
     proc = subprocess.Popen([VPY, "-m", "uvicorn", "deposits_server:app", "--host", "127.0.0.1",
                              "--port", str(port)], cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -217,8 +234,7 @@ def set_bookmark(bookmark_id, **fields):
 
 
 def server_log():
-    with open(os.path.join(OUT, "server.log"), encoding="utf-8") as f:
-        return f.read()
+    return log_text("server.log")
 
 
 def entry(body, lat, lon, **over):
@@ -1067,14 +1083,15 @@ def main():
     releases = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
     threading.Thread(target=releases.serve_forever, daemon=True).start()
     upd = os.path.join(OUT, "upd")
-    shutil.copytree(EXAMPLE, upd, ignore=shutil.ignore_patterns(".git", "__pycache__", "server.pid", "server.log", ".env", "backups", "e2e"))
+    shutil.copytree(EXAMPLE, upd, ignore=shutil.ignore_patterns(".git", "__pycache__", "server.pid", "server.log", ".env", "backups",
+                                                                 "logs", "e2e"))
     port = free_port()
     upd_db = os.path.join(OUT, "upd.db")
     with open(os.path.join(upd, ".env"), "w", encoding="utf-8") as f:
         f.write(f"PORT={port}\nDEPOSITS_DB={upd_db}\n")
     env_before = open(os.path.join(upd, ".env"), encoding="utf-8").read()
     upy = os.path.join(upd, ".venv", "Scripts", "python.exe")
-    upd_env = {**{k: v for k, v in env.items() if k not in ("DEPOSITS_DB", "DEPOSITS_ENV", "PID_FILE")},
+    upd_env = {**{k: v for k, v in env.items() if k not in ("DEPOSITS_DB", "DEPOSITS_ENV", "PID_FILE", "LOG_DIR")},
                "TEAMSERVER_RELEASES": f"http://127.0.0.1:{releases.server_port}"}
     subprocess.run([upy, "deposits_cli.py", "init"], cwd=upd, env=upd_env, capture_output=True)
     subprocess.run([upy, "deposits_cli.py", "add", "Upd"], cwd=upd, env=upd_env, capture_output=True)
@@ -1087,10 +1104,16 @@ def main():
         except requests.RequestException:
             return False
     started = wait_for(upd_up, 30)
-    wait_for(lambda: "update available" in open(os.path.join(OUT, "upd_server.log"), encoding="utf-8", errors="replace").read(), 10)
+
+    def upd_logs():
+        """upd/logs/*, the default LOG_DIR."""
+        folder = os.path.join(upd, "logs")
+        names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+        return "".join(open(os.path.join(folder, n), encoding="utf-8").read() for n in names)
+    wait_for(lambda: "update available" in upd_logs(), 10)
     pid_file = os.path.join(upd, "server.pid")
     pid_before = open(pid_file).read().strip() if os.path.exists(pid_file) else None
-    said = open(os.path.join(OUT, "upd_server.log"), encoding="utf-8", errors="replace").read()
+    said = upd_logs()
     check("25 server start: server.pid written, release check logs 'update available: v9.9.9'",
           started and pid_before and f"update available: v9.9.9 (running {running})" in said, said.strip()[-200:])
     checked = subprocess.run([upy, "deposits_update.py", "check"], cwd=upd, env=upd_env, capture_output=True, text=True)
@@ -1109,6 +1132,13 @@ def main():
           and commanders == [("Upd",)] and not os.path.exists(os.path.join(OUT, "escaped.txt")),
           f"rc {applied.returncode}, up {back}, pid {pid_before}->{pid_after}, {version and version.group(1)}, "
           f"{commanders} | {applied.stdout.strip()[-200:]} {applied.stderr.strip()[-200:]}")
+    redirect = os.path.join(upd, "server.log")                  # empty: DETACHED_PROCESS gives the server a console of its own
+    size, mark = os.path.getsize(redirect), len(upd_logs())
+    for _ in range(20):
+        requests.get(f"http://127.0.0.1:{port}/health?after-update", timeout=5)
+    check("25 after update.bat: requests logged in logs/, its earlier lines kept, server.log does not grow",
+          os.path.getsize(redirect) == size and upd_logs()[mark:].count("/health?after-update") == 20 and upd_logs().startswith(said),
+          f"server.log {size} -> {os.path.getsize(redirect)} bytes")
     check("25 '..', backslash and drive-letter zip entries written nowhere",
           not os.path.exists(os.path.join(OUT, "escaped.txt")) and not os.path.exists(os.path.join(OUT, "escaped2.txt"))
           and not os.path.exists(os.path.join(os.path.dirname(OUT), "escaped2.txt"))
@@ -1168,7 +1198,7 @@ def main():
     proc26, base26 = start_server(EXAMPLE, first_env, "first.log")
     with sqlite3.connect(first_db) as conn:
         amounts = sorted(r[0] for r in conn.execute("SELECT name FROM amount"))
-    first_log = open(os.path.join(OUT, "first.log"), encoding="utf-8").read()
+    first_log = log_text("first.log")
     check("26 first start without db: tables and lookups made, server up, log says so",
           amounts == ["Depleted", "High", "Low", "Medium"] and "new database ed_deposits.db created" in first_log,
           f"{amounts}")
@@ -1206,7 +1236,7 @@ def main():
             closed = True
         up = requests.get(base_x + "/health", timeout=5).status_code == 200
         stop_server(proc)
-        return closed and up, open(os.path.join(OUT, log_name), encoding="utf-8").read()
+        return closed and up, log_text(log_name)
     ok_short, short_log = admin_closed_with({"ADMIN_PASSWORD": "short"}, "short.log")
     check("26 ADMIN_PASSWORD under 12 characters: upload server runs, admin UI off with an ERROR, password not in the log",
           ok_short and "ERROR admin UI off: ADMIN_PASSWORD" in short_log and "short" not in short_log.replace("short.log", ""),
@@ -1550,7 +1580,7 @@ def main():
     check("26 10 wrong passwords: then 429 even with the right one", guesses == [401] * 9 and locked == 429,
           f"{guesses}, then {locked}")
     stop_server(proc26)
-    admin_log = open(os.path.join(OUT, "admin.log"), encoding="utf-8").read()
+    admin_log = log_text("admin.log")
     check("26 server log: admin actions named, no password and no key in it",
           "admin: commander 'Bob' added" in admin_log and "admin: deposit" in admin_log and password not in admin_log
           and key_ann not in admin_log and key_bob not in admin_log, admin_log.count("admin:"))
@@ -1581,8 +1611,93 @@ def main():
     check("20 fuzz: 210 mutated or junk requests, no 500, server still answers /health",
           500 not in codes and requests.get(base + "/health", timeout=5).status_code == 200, str(dict(codes)))
 
-    with open(os.path.join(OUT, "server.log"), encoding="utf-8") as f:
-        log = f.read()
+    # 29. Log files: start, size, age, count, a file held open, midnight, a LOG_DIR that cannot be written.
+    today = datetime.date.today()
+    folder = log_dir("rotate.log")
+    os.makedirs(folder)
+
+    def day_file(days_ago, number=1):
+        return f"server-{today - datetime.timedelta(days=days_ago)}.{number}.log"
+    for name in (day_file(2), day_file(3), day_file(20), "notes.txt", "server-old.log"):
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+            f.write(f"seed {name}\n")
+    log_env = {**env, "LOG_DAYS": "3", "LOG_MB": "1"}
+    proc29, base29 = start_server(EXAMPLE, log_env, "rotate.log")
+    names = set(os.listdir(folder))
+    check("29 start with LOG_DAYS=3: today's file made, 2 days old kept, 3 and 20 days old deleted, other files kept",
+          names == {day_file(0), day_file(2), "notes.txt", "server-old.log"}, str(sorted(names)))
+    held = open(os.path.join(folder, day_file(2)), encoding="utf-8")      # a log viewer: Windows refuses the delete
+    session = requests.Session()
+
+    def flood(megabytes):
+        """/health requests, each about 8 KB in the access log; the statuses seen."""
+        return {session.get(f"{base29}/health?{'x' * 8000}", timeout=10).status_code
+                for _ in range(megabytes * 135)}
+    statuses = flood(4)
+    sizes = {name: os.path.getsize(os.path.join(folder, name)) for name in os.listdir(folder)}
+    newest = [day_file(0, n) for n in range(3, 6)]
+    check("29 4 MB logged with LOG_MB=1 and the oldest file open elsewhere: every request 200, no file over 1 MB",
+          statuses == {200} and set(newest) <= set(sizes) and max(sizes.values()) <= 1024 * 1024,
+          f"{statuses} {sizes}")
+    held.close()
+    flood(1)
+    names = {name for name in os.listdir(folder) if name.startswith("server-2")}
+    check("29 file closed again: the next new file deletes it, newest 3 left", names == {day_file(0, n) for n in (4, 5, 6)},
+          str(sorted(names)))
+    console = os.path.getsize(os.path.join(OUT, "rotate.log"))
+    check("29 console sent to a file: start lines only, no request", console < 2000
+          and "/health" not in open(os.path.join(OUT, "rotate.log"), encoding="utf-8").read(), f"{console} bytes")
+    stop_server(proc29)
+    before = os.path.getsize(os.path.join(folder, day_file(0, 6)))
+    proc29, base29 = start_server(EXAMPLE, log_env, "rotate.log")
+    after = os.path.getsize(os.path.join(folder, day_file(0, 6)))
+    names = {name for name in os.listdir(folder) if name.startswith("server-2")}
+    check("29 restart on the same day: appends to the newest file, no new one",
+          after > before and names == {day_file(0, n) for n in (4, 5, 6)}, f"{before} -> {after}, {sorted(names)}")
+    stop_server(proc29)
+
+    midnight = os.path.join(OUT, "midnight")
+    probe = ("import datetime, logging, sys, deposits_log as d\n"
+             "day = [datetime.date(2027, 2, 27)]\n"
+             "d._today = lambda: day[0]\n"
+             "log = d.DayFiles(sys.argv[1], 3, 10 ** 6)\n"
+             "for step in range(5):\n"
+             "    log.emit(logging.LogRecord('x', 20, '', 0, f'line {step}', None, None))\n"
+             "    day[0] += datetime.timedelta(days=1)\n")
+    ran = subprocess.run([VPY, "-c", probe, midnight], cwd=EXAMPLE, env=env, capture_output=True, text=True)
+    written = {name: open(os.path.join(midnight, name), encoding="utf-8").read() for name in os.listdir(midnight)}
+    check("29 midnight, 5 days over a month end: one file a day with its own line, the last 3 left",
+          written == {"server-2027-03-01.1.log": "line 2\n", "server-2027-03-02.1.log": "line 3\n",
+                      "server-2027-03-03.1.log": "line 4\n"}, f"{written} {ran.stderr[-200:]}")
+
+    with open(log_dir("nolog.log"), "w") as f:                 # LOG_DIR is a file
+        f.write("not a folder")
+    proc29, base29 = start_server(EXAMPLE, env, "nolog.log")
+    code = requests.get(base29 + "/health?still-logged", timeout=5).status_code
+    stop_server(proc29)
+    said = open(os.path.join(OUT, "nolog.log"), encoding="utf-8").read()
+    check("29 LOG_DIR cannot be written: server runs, ERROR says so, the console keeps the log",
+          code == 200 and "ERROR no log files: LOG_DIR cannot be written" in said and "/health?still-logged" in said,
+          said.strip()[-200:])
+
+    port = free_port()
+    piped = subprocess.Popen([VPY, "-m", "uvicorn", "deposits_server:app", "--port", str(port)], cwd=EXAMPLE,
+                             env=dict(env, LOG_DIR=log_dir("pipe")), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    servers.append(piped)
+
+    def piped_up():
+        try:
+            return requests.get(f"http://127.0.0.1:{port}/health?piped", timeout=0.5).status_code == 200
+        except requests.RequestException:
+            return False
+    up = wait_for(piped_up, 20)
+    piped.terminate()
+    said = piped.communicate(timeout=10)[0].decode("utf-8", "replace")
+    in_file = "".join(open(os.path.join(log_dir("pipe"), n), encoding="utf-8").read() for n in os.listdir(log_dir("pipe")))
+    check("29 console is a pipe (journal, terminal): the request is there and in the log file",
+          up and "/health?piped" in said and "/health?piped" in in_file, said.strip()[-160:])
+
+    log = server_log()
     reasons = ("entry 0 skipped: bad date", "entry 1 skipped: missing latitude",
                "entry 2 skipped: depleted not true/false")
     check("12 server log names each skipped entry and why", log_before_19.count("skipped:") == 3

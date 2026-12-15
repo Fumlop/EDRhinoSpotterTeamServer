@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.2
+
+No database change.
+
+- Log files with limits: `logs/server-<date>.<n>.log`, a new file each day and after 10 MB; 14 days and at most 14 files (140 MB) kept. `LOG_DAYS`, `LOG_MB`, `LOG_DIR` in `.env`. Before: `server.log` without a limit after `update.sh`; no file on Windows or when started by hand.
+- Output redirected to a file (`server.log` after `update.sh`) gets only the start and a crash. Terminal, pipe, systemd journal and the window `update.bat` opens show every line as before. An old `server.log` is kept; delete it when you no longer need it.
+- E2E: check 29 (size, age, count, a file held open, restart, midnight, `LOG_DIR` not writable, pipe), check 25 (after `update.bat` requests are logged in `logs/`). Linux not run. `deposits_server_e2e.py` 186/186, `import_e2e.py` 10/10.
+
 ## 1.6.1
 
 No database change.
@@ -83,4 +91,4 @@ Works with RhinoSpotter 8.0.0 and with older plugins (access key on every upload
 - Backups into `backups/` at start and every 24 h, 14 kept; `deposits_cli.py backup`.
 - Settings in `example.env` / `.env`; `install.sh` / `install.bat`; `run_server.sh` / `run_server.bat`.
 - Access keys 256 bit; db and backups owner-only on Linux.
-- Release check at start and every 7 days (log WARNING); `update.sh` / `update.bat` stop, update, install, start. E2E (plugin repo, check 25) with a local fake release: Windows; Linux not run.
+- Release check at start and every 7 days (log WARNING); `update.sh` / `update.bat` stop, update, install, start. E2E (plugin repo, check 25) with a local fake release: Windows; Linux not run. `deposits_server_e2e.py` 186/186, `import_e2e.py` 10/10.

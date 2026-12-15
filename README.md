@@ -107,8 +107,21 @@ The Control room shows when a newer release is out (checked at start and every
 **To update:** run `./update.sh` (Linux) or `update.bat` (Windows). It downloads
 the release, stops the server, backs up the database, copies the new files
 (keeps `.env`, the database and `backups/`), upgrades the database and starts
-the server again. Output in `server.log`. Under systemd or another service
-manager: stop the service, run the update, start the service.
+the server again (Windows: in a window of its own). If it does not come up:
+`server.log` has the reason on Linux; on Windows run `run_server.bat` in a
+terminal and read its output. Under systemd or another service manager: stop the
+service, run the update, start the service.
+
+## Log
+
+The server writes `logs/server-<date>.<n>.log`: a new file each day, and the
+next number once a file reaches 10 MB. It keeps 14 days and at most 14 files
+(140 MB); older ones are deleted. Change it with `LOG_DAYS`, `LOG_MB` and
+`LOG_DIR` in `.env`.
+
+A terminal or the systemd journal shows the same lines. Output redirected to a
+file (`run_server.sh > my.log`, and `server.log` after `update.sh`) gets only
+the start and a crash: nothing would ever shorten that file.
 
 ---
 
@@ -142,6 +155,8 @@ needed stops the start with a message naming the key.
 | `PAGE` | 200 | Deposits per download answer |
 | `TOKEN_DAYS` | 42 | Upload token lifetime, days |
 | `BACKUP_HOURS`, `BACKUPS_KEPT` | 24, 14 | Backup interval, copies kept |
+| `LOG_DAYS`, `LOG_MB` | 14, 10 | Log: days kept (and files kept), MB per file; see [Log](#log) |
+| `LOG_DIR` | `logs` beside the server | Log folder, one per server |
 | `ADMIN_PASSWORD`, `ADMIN_HOST`, `ADMIN_PORT` | empty, 127.0.0.1, 9001 | Admin page |
 | `UPDATE_CHECK_DAYS` | 1 | Release check interval, days |
 

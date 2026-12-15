@@ -36,7 +36,7 @@ def free_port():
 
 PORT = free_port()
 ENV = {**os.environ, "DEPOSITS_ENV": os.path.join(OUT, "test.env"), "DEPOSITS_DB": os.path.join(OUT, "import.db"),
-       "PID_FILE": os.path.join(OUT, "server.pid"), "TEAMSERVER_RELEASES": "http://127.0.0.1:9", "PORT": str(PORT)}
+       "PID_FILE": os.path.join(OUT, "server.pid"), "LOG_DIR": os.path.join(OUT, "logs"), "TEAMSERVER_RELEASES": "http://127.0.0.1:9", "PORT": str(PORT)}
 
 
 def cli(*args, name):
