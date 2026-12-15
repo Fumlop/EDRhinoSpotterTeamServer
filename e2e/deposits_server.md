@@ -81,6 +81,37 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
   - backup button: no file, or the list not showing it;
   - status: counts wrong, deleted ones counted as live;
   - admin writes racing an upload for one rev (second writer without WRITE_LOCK).
+- Admin login for a public page (check 30):
+  - guesses unlimited with a faked X-Forwarded-For, from many addresses, or over one IPv6 /64;
+    a stranger's guesses lock out a logged-in admin or the SSH tunnel;
+  - a code accepted twice (also two logins at once), an old one accepted, login without a code;
+    the answer tells whether password or code was wrong;
+  - a session that never ends, lives on after Log out, or whose cookie scripts can read, goes over
+    http, or is sent along from another site;
+  - reached through a proxy nobody set up (no address, no https) and served all the same;
+    ADMIN_PROXY without ADMIN_TOTP, trusting everyone, or a broken ADMIN_TOTP accepted;
+  - a large or endless form read before the login; password, key or code in the log;
+    wrong logins not in the log, or one log line for each of a million guesses.
+  - an address that is not the proxy believed when it sends the proxy's headers; a malformed header
+    gives a 500 before the login; the admin not told in the log why a proxy is refused;
+  - a code from the future accepted, or an earlier one after a later one; a login lost at a server
+    restart, or alive after another ADMIN_PASSWORD; the db holding a usable session token
+    or a fast hash of ADMIN_PASSWORD.
+- Own logins of further admins, by one-time link (check 31):
+  - the link works twice, also two at once, after 24 h, or after a newer one was made; opening it
+    (chat preview) uses it up; a guessed link tells more than "not valid";
+  - login possible before the link was used, without the code by an admin who set one up, with another
+    admin's code or password, or with the main password; the answer tells whether a name exists;
+  - the code page works without the password first, late, or after the admin was disabled; a login
+    without a code set up is asked for one; the main login is not;
+  - an admin who is disabled (page or command line), deleted or made user stays logged in; an old session lives again after a new link was used;
+  - an invited admin makes links, changes roles, disables or deletes another admin, or pushes the
+    good backups out with 14 new ones;
+  - an unknown name is answered slower or faster than a known one;
+  - the password stored readable; password, key, code or link in the log; the log does not say who
+    changed something;
+  - the QR code holds another key than the one checked; a server without further admins shows
+    another login page than before; an upgraded db without the table (checks 2 and 3b).
 
 ## Isolation: what is replaced, and what that hides
 
@@ -117,7 +148,7 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
    shows it.
 5. `/health` 200 without a key.
 6. Alice's plugin uploads the live bookmark copy in batches of 50: panel
-   status "N bookmarks uploaded"; every bookmark has a row on the same body +
+   status "N bookmarks uploaded"; every uploaded bookmark (plugin 8.2.2: own ones, teammates' only when mined again or marked depleted there) has a row on the same body +
    material within 100 m; no two rows of one body + material within 100 m;
    every row spotted by Alice; revs distinct.
 7. Alice resends everything (upload_data.json deleted): row count and
@@ -264,3 +295,38 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     - LOG_DIR not writable: no start, or no log at all.
     Checks 6-28 read the server log from these files, so uvicorn, server and admin
     lines are covered there. Not covered: disk full, systemd, Linux.
+30. Admin login set up for the internet: ADMIN_TOTP and ADMIN_PROXY=127.0.0.1, the proxy played by
+    the test (X-Forwarded-For, X-Forwarded-Proto on requests from 127.0.0.1; no real nginx). Codes
+    from the test's own RFC 6238 code, checked against the RFC's test value. Session time cut to
+    4 s in one server for the expiry.
+31. Further admins by one-time link, proxy played as in 30: link page, wrong entries, 6 uses at once,
+    mixed-up logins, rights of an invited admin, a new commander (key shown instead of a link, Full member made a
+    trial or a trial a full member, badge and filter of an unopened link), the key page (shows a key, opens by GET), key replaced (old key or its
+    upload token still works, made by a double click or a reload, for an admin by an invited one), the
+    one-time link to it (burnt by a chat preview, opened twice, too old, after a newer key, after delete
+    and add, from another site), disable by command line, new and expired links (time
+    moved in the db), made user, deleted, names in the log. The QR code is compared with one drawn
+    from the same address; no phone reads it. The copy button and the clicks: `new_key_browser.mjs`.
+32. Depleted marks 40 d old, own db, two commanders. Ways it can fail: never taken off; taken off
+    early (39.9 d); without a new `rev` (nobody downloads it), or all with one `rev`; a mark without a
+    time stays for ever; amount stays "Depleted"; a deleted deposit changed; the old mark sent again by
+    an older plugin brings it back; a new mark refused; a new `rev` at every start. Ages are written
+    into the db while the server is down. Not covered: the hourly run (only the one at the start).
+33. A database sent by a one-time upload link, own server and db. Ways it can fail: anyone can make a
+    link; an older, used or made-up link works, or lets strangers fill memory and disk; a wrong,
+    damaged or booby-trapped file (trigger) is kept; a wrong file uses the link up; two uploads at
+    once both stored; the sender's file name is used as a path; the running db is touched; the link
+    is in the log; the file cannot be upgraded. Not covered: nginx's own size limit.
+35. Deleted deposits in the download, own server and db, 7 per page. Ways it can fail: a full download lists them
+    (on its first page, or on a later one, whose `after` looks like any other); a later download does not, so the
+    plugins keep them; one deleted while a full download runs is lost; a second PC of the same commander gets no
+    deleted ones while the first runs a full download; the Depleted mark of a deleted duplicate is sent
+    and lands on the kept deposit in the plugin. Also: admin page on 127.0.0.1, where a link would open for nobody else:
+    the key has to be shown, the card must not wait for a link. Not covered: a server restart during a full download
+    (the pages left then list the deleted ones).
+34. Filters of the Deposits page, own server and db. Ways it can fail: a deleted deposit listed as
+    active or depleted; a mark without a time left out; the first day of *From* left out; the date
+    compared with the upload for depleted ones; the filter lost after a delete; *Delete all* (every
+    deposit of a commander) beside a list that shows only some; a medal for 3 rigs, none for 7; a system or
+    location with the medal of a depleted or deleted spot, or of another location; colours not the plugin's;
+    spots up to 120 m apart stored twice, farther ones, other materials or bodies joined.

@@ -1,7 +1,7 @@
 # Remove duplicate deposits
 
 The same deposit can be on the server twice or more: same body, same material,
-less than 100 m apart. Uploads from bookmarks without a planet radius (plugins
+less than 120 m apart (100 m before 2.0.0). Uploads from bookmarks without a planet radius (plugins
 before 8.x) could not be measured in metres and were stored as new deposits.
 
 `dedupe` finds them, keeps one of each and deletes the rest. It needs 1.6.0 or

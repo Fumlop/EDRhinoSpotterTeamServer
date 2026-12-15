@@ -42,7 +42,7 @@ answer with `changes` (download).
 | `db_version(bind)` | `setting` `db_version`, or None (db from before 1.5.0) |
 | `_restrict(target)` | nullable foreign key column, ON DELETE RESTRICT |
 
-Tables: `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
+Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is logged in), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
 `Deposit` (one row per deposit), `UploadToken`, `Setting`.
 
@@ -61,12 +61,15 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `_store_entries(...)` | `clean_entry` + `store` for each entry; returns the number of fresh new ones |
 | `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on) |
 | `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
+| `lift_old_marks(now)`, `_returns()` | at start and every hour: Depleted marks of `RETURN_DAYS` (40 d, as the plugin's `yields.RETURN_DAYS`) or more taken off, each with a new `rev`; takes `WRITE_LOCK` |
+| `_clear_depleted(deposit)` | active, without time and name of the mark; amount `Depleted` becomes empty |
 | `_apply_depleted(...)` | set or clear the Depleted mark from one upload |
 | `_state(deposit)` | the values whose change raises `rev` (system address and journal body id included) |
 | `_address(deposit)` | the deposit's system address, or None |
 | `_journal_id(deposit)` | the deposit's journal body id, or None |
-| `changes(session, after, deleted)` | download page: rows with `rev > after`, at most `PAGE` |
-| `_download_entry(deposit)` | one deposit as the download sends it |
+| `changes(session, commander_id, after, deleted)` | download page: rows with `rev > after`, at most `PAGE`; deleted ones only with `deleted`, and in a full download only those deleted since it began |
+| `_full` | commander id -> (`after` of the next page, highest rev at the start) of their full download (`after` 0 or above the highest rev); its later pages look like any other download, so this keeps the deleted ones out of them. Gone after a restart |
+| `_download_entry(deposit)` | one deposit as the download sends it; a deleted one without its Depleted mark, which the plugin would put on its bookmark of the kept duplicate |
 | `_number(value)` | int or finite float, not bool |
 | `_integer(value, top)` | int in 0..top, not bool |
 | `_name(value)` | 1..64 characters, no control characters, not `.` or `..` |
@@ -91,19 +94,22 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `_signature(session, payload)` | base64url HMAC-SHA256 of the payload |
 | `_b64(data)` | base64url without padding |
 | `add_commander(session, name, ...)` | new commander with a 64-hex key; a deleted one comes back with a new key |
+| `new_key(session, commander)` | another access key; the old one, its upload token and an unused key link end |
+| `drop_key_link(session, commander)`, `unopened_links(session)` | end an unused key link; {commander id: end} of all of them |
+| `make_key_link(session, commander, now)`, `key_link(session, token, now)` | one-time link to the access key, `KEY_LINK_H` hours: setting `key_link_<commander id>` holds the token's sha256 and the end |
 | `delete_commander(session, commander, now)` | key replaced, tokens removed, hidden; deposits keep the name |
 | `on_trial(commander, now)` | True while the commander may upload but not download |
 | `trial_end(until)` | text: `when you allow it` / `from <date> UTC` |
 | `get_system(session, name, address)` | system row by address, else by name; a same-named system with another address gets its own row |
 | `get_body(session, system, name, journal_id)` | body row of that system by journal BodyID, else by name |
 | `same_named_bodies(session, system_name, body_name)` | that body in every system row of that name (upload without an address) |
-| `find_deposit(session, bodies, material, ...)` | the stored deposit within 100 m on one of the bodies with that material, or None; radius the upload's, else the body's |
+| `find_deposit(session, bodies, material, ...)` | the stored deposit within 120 m on one of the bodies with that material, or None; radius the upload's, else the body's |
 | `body_radii(session, bodies)` | body row id -> planet_radius from any deposit of that body |
 | `fill_body_radius(session, body, radius)` | that radius on every deposit of the body without one, a new rev each |
 | `fill_body_radii(conn)` | `fill_body_radius` for every body on a raw connection (`upgrade`) |
 | `_metres_to(row, ...)` | distance to one stored row when it can match, else None |
 | `surface_distance(...)` | great-circle distance in m |
-| `same_spot(...)` | within 100 m; without a radius the same lat/lon to 4 decimals |
+| `same_spot(...)` | within 120 m; without a radius the same lat/lon to 4 decimals |
 | `get_or_add(session, model, name)` | row by name, added when missing |
 | `lookup(session, model, name)` | row by name or None, cached for the session |
 | `top_rev(session)` | highest `rev`, 0 for none |
@@ -115,33 +121,60 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 
 | Function | What it does |
 |---|---|
-| `start()` | admin UI thread; off when the password is short, the host not local, or the port taken |
-| `guard` | middleware: password, 10 wrong ones in 10 min locks the client, same-origin POSTs, security headers |
-| `home()` | GET /: status cards, commanders, backups |
-| `find(q, commander)` | GET /deposits: search, grouped by system |
-| `add_commander(name, trial)` | POST /commanders: add, show the key once |
+| `start()` | admin UI thread; off on a setting `deposits_login.settings_error()` names, when the host is not local, or the port taken |
+| `guard` | middleware: `_refusal`, then /login, /invite/ or a live session (else 303 to /login), security headers, HSTS over https; keeps who sends the request in `_admin` |
+| `_refusal(request)` | 403 proxy rules, 411 / 413 form over 16 KB before it is read, 403 POST from another site |
+| `login_code(code)` | POST /login/code: second page, only for logins with an authenticator key |
+| `login_page()`, `login(name, password)` | GET / POST /login: session cookie `rs_admin` (HttpOnly, SameSite=Strict, Secure over https) |
+| `logout()` | POST /logout: ends this session |
+| `invite_page(token)`, `use_invite(token, password, repeat, code)` | GET / POST /invite/{token}: page behind a one-time link; needs no session |
+| `make_invite(id)` | POST /commanders/{id}/invite: new one-time link, shown once; main login only |
+| `_main_login()`, `_may_change(commander)` | 403 unless the main login sends the request; the second only for commanders with role admin |
+| `_log(message)` | INFO line of a change with the invited admin's name |
+| `home()` | GET /: status cards, backups |
+| `commanders_page(role)` | GET /commanders; `?role=admin`, `user` or `waiting` (key link not opened) |
+| `_crew_page(here_only, box, role)` | the commanders page with a box on top: the invite form, or the answer to a button |
+| `_invite_box(here_only, name, error)` | form for a new commander: name, `rights` (`full` / `trial`), `trial` |
+| `_here_only(request)` | admin page open under 127.0.0.1 / localhost: a link made there opens for nobody else |
+| `_hand_over(request, session, commander, note)` | box with a new one-time link to the key; with `_here_only` the key itself |
+| `_role_filter(commanders, waiting, role)` | links All / Admins / Users / Link not opened |
+| `find(q, commander, state, since, medal)` | GET /deposits: search, grouped by system |
+| `add_commander(name, trial, rights)` | POST /commanders: add, hand over the key. `rights` `full` ignores `trial` (the form sends it anyway); `trial` without a date: 400; without `rights` `trial` counts |
+| `show_key(id)` | POST /commanders/{id}/key: folded *New key...*; with `_here_only` also the key; an admin's only for the main login |
+| `new_link(id)` | POST /commanders/{id}/link: another link to the same key while nobody opened the last one |
+| `new_key(id, old)` | POST /commanders/{id}/new-key: another key and a one-time link to it, the old one and its upload token end; `old` = first 8 characters of the key to replace, so a double click or a reload makes no second one |
+| `key_page(token)`, `use_key_link(token)` | GET / POST /key/{token}: page behind the link, needs no session. GET shows no key; its script sends the POST, which uses the link up and shows the key. A chat preview runs no script |
+| `_once(who, more)` | the warning above every new one-time link |
+| `_copy(text)` | a key or link with a copy button; the scripts are allowed by hash in the CSP |
 | `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
-| `set_role(id, role)` | POST /commanders/{id}/role |
+| `set_role(id, role)` | POST /commanders/{id}/role; main login only. To user: the admin login is removed |
 | `end_trial(id)` | POST /commanders/{id}/trial: allow the download now |
 | `delete_commander(id, confirm)` | POST /commanders/{id}/delete: needs the name typed |
 | `delete_one(id, back)` | POST /deposits/{id}/delete |
 | `delete_all(id, confirm)` | POST /commanders/{id}/delete-deposits: every deposit that commander spotted |
-| `backup_now()` | POST /backup |
+| `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
-| `_home_counts(session)` | numbers for the control room |
-| `_commander_card(c, spotted, now)` | one commander card |
+| `_home_counts(session)` | deposit numbers for the control room |
+| `_crew(session)` | commanders, number of deleted ones, deposits spotted by each |
+| `_commander_card(c, spotted, now, login)` | one commander card; buttons only for what this admin may do |
+| `_login_state(login, now)` | admin login line on that card |
+| `_invite_page(token, message, status)` | password form, folded the QR code and key; 404 page when the link is not valid |
+| `_logged_in(request, token)` | 303 to / with the session cookie |
 | `_release_line()` | banner text of the release check |
-| `_find_statement(q, commander)` | the search query of /deposits |
-| `_system_block(name, deposits, back, open_all)` | one folded system on /deposits |
-| `_deposit_row(d, back)` | one table row on /deposits |
+| `_medal(rigs)`, `_rigs(rigs)`, `_best_rigs(session)` | medal as in the plugin (`rs_core/medal`): 4 rigs bronze, 5 silver, 6 or more gold; a location or system has that of its best spot not depleted, whatever the filter |
+| `_options(chosen, choices)` | options of a drop-down |
+| `_find_statement(q, commander, state, since, medal)` | the search query of /deposits; `since`: upload day, for `depleted` the day of the mark, for `deleted` that of the delete |
+| `_system_block(name, deposits, back, open_all, best)` | one folded system on /deposits |
+| `_deposit_row(d, back, place)` | one table row on /deposits |
 | `_trial_until(trial)` | form value -> `trial_until` |
 | `_live_commander(session, id)` | commander not deleted, else 404 |
 | `_page(title, body, here)` | whole HTML page with side bar |
 | `_confirm(action, summary, name, button)` | folded delete form, name typed to confirm |
 | `_back(to)` | 303 redirect |
-| `_text(message, status)` | plain text answer with the security headers |
-| `_password_ok(header)` | Basic auth header carries `ADMIN_PASSWORD` |
-| `_locked(client, failed)` | True after 10 wrong passwords in 10 min |
+| `_text(message, status)` | plain text answer |
+| `_login_page(message, status)`, `_code_page(message, status)` | first page (name field once a commander has an admin login), second page |
+| `_with_cookie(...)` | sets an HttpOnly, SameSite=Strict cookie, Secure over https |
+| `_html(title, inner, status)` | HTML document around `inner` |
 | `_same_origin(request)` | POST sent from this admin page |
 | `_local(host)` | loopback or LAN address |
 | `_e(value)` | HTML-escaped text |
@@ -150,6 +183,55 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `_now()` | naive UTC now |
 | `_name_ok(name)` | commander name allowed |
 | `_backups()` | backup files, newest first |
+
+
+## deposits_migration
+
+A database someone sends by a one-time link made on the control room (main login), kept as `migration/upload-<UTC>.db`
+beside the db. Never loaded by the server. One link at a time: `setting` `migration_link`, sha256 and end. `guard`
+reads a body over 16 KB (up to 50 MB) only for a valid link, one upload at a time. Checked: SQLite `quick_check`, tables `commander` and
+`deposit`, no triggers or views.
+
+| Function | What it does |
+|---|---|
+| `make_link()` | token of a new link, 24 h; an older one ends |
+| `is_open(token)` | link valid |
+| `receive(token, source)` | file checked and stored, link used up; `ValueError` for a wrong file |
+| `files()` | databases received, newest first |
+
+
+## deposits_login
+
+Main login: `ADMIN_PASSWORD`, `ADMIN_TOTP`. Further admins: table `admin_login`; a code only when they set one up (`totp_key` not empty).
+In memory: wrong logins of the last 10 min, the last code used per key; a restart forgets them.
+Sessions: table `admin_session` (sha256 of the cookie), so a login outlives a restart. The db (and its backups) holds the
+authenticator keys in clear, passwords as scrypt hashes, links as sha256.
+
+| Function | What it does |
+|---|---|
+| `settings_error()` | why the admin UI stays off: password under 12 characters, `ADMIN_TOTP` not base32 or under 16 bytes, `ADMIN_PROXY` not addresses, trusting all, or without `ADMIN_TOTP` |
+| `proxy_error(request)` | no `ADMIN_PROXY`: any `X-Forwarded-*` / `Forwarded` header refused. With it: https only, `X-Forwarded-For` required; plain http only from loopback without these headers (SSH tunnel). Each reason once in the log |
+| `log_in(request, name, password)` | first page: session token, or a token for `enter_code` (5 min, in memory) when the login has an authenticator key. Raises `Refused(message, status)` |
+| `enter_code(request, code)` | second page: session token; None when the password is to be entered again |
+| `_check_limit(request)` | `Refused` 429 before any check: 10 wrong per address, 100 of all addresses in 10 min (loopback exempt from the 100). Refused tries are not counted or logged, so `_fails` stays at 110 entries at most |
+| `_count_wrong(request, what)` | counts and logs a wrong password or code |
+| `_let_in(request, login)` | log line and new session |
+| `logged_in(request)` | `''` main login, commander name, or None; 24 h from the login. Reads `admin_session` and `admin_login` on every request: a session with another key than the row's, or of a commander no longer an active admin, ends |
+| `invite(session, commander)` | token of a one-time link, 24 h; new key, password cleared, so the old login ends |
+| `invited(session, token)` | the row a link opens, or None |
+| `accept(request, token, password, repeat, code)` | sets the password and logs in; used up only by success, under `WRITE_LOCK` |
+| `hash_password(password, salt)` | `salt:hash`, scrypt n 16384, r 8: 16 MB a try |
+| `_named(name)`, `_live(login)`, `_is_admin(commander)` | admin_login row by commander name; whether it lets in |
+| `_password_ok(login, name, password)` | an unknown name costs the same time |
+| `has_named()` | any admin_login row |
+| `_open(login)`, `_close(key)` | add, remove a session; both take `WRITE_LOCK` |
+| `_opened_with(login, token)` | HMAC of password and authenticator key, keyed with the cookie: a change ends the session, and the db alone does not allow guessing the password |
+| `log_out(request)` | ends the session |
+| `address(request)` | IPv4, or the /64 of an IPv6 address; uvicorn has put the visitor's address there when `ADMIN_PROXY` is trusted |
+| `new_totp()`, `totp_uri(key, name)` | new key; its `otpauth://` address |
+| `_code_step(text, code)` | 30 s step of a right code (one step either way), None when wrong or not after the last used step |
+| `_totp_bytes(text)` | base32 key as bytes |
+| `_loopback(request)` | visitor is this machine |
 
 
 ## deposits_cli
@@ -169,11 +251,12 @@ Tables: `System` (by `address`, name not unique), `Body` (per system, by `journa
 | `add(name, role)` | new commander, prints the key |
 | `list_commanders()` | one line per commander |
 | `disable(name)` | key refused from now on |
+| `totp()` | prints a new `ADMIN_TOTP` and how to enter it; stores nothing |
 | `import_file(path, check)` | JSON list through `clean_entry` + `store`, one transaction; refuses while the server runs |
-| `dedupe(apply)` | list duplicates within 100 m on screen and in `dedupe-<UTC time>.log`; `apply`: server stopped, backup, `_dedupe` |
+| `dedupe(apply)` | list duplicates within 120 m on screen and in `dedupe-<UTC time>.log`; `apply`: server stopped, backup, `_dedupe` |
 | `_dedupe(session, now, apply)` | `_dupe_groups` as log lines; `apply`: the others deleted with a new rev each, then the kept one a new rev |
-| `_near(kept, rest, body_radius)` | rows of `rest` within 100 m of `kept`, with their distance |
-| `_dupe_groups(session)` | live deposits of one body + material within 100 m of the kept one (active, most fields, oldest) |
+| `_near(kept, rest, body_radius)` | rows of `rest` within 120 m of `kept`, with their distance |
+| `_dupe_groups(session)` | live deposits of one body + material within 120 m of the kept one (active, most fields, oldest) |
 | `_dedupe_log(lines, now)` | the lines into `dedupe-<UTC time>.log` beside the db |
 | `_merge_duplicates(session, rows)` | merge rows that are one deposit; returns rows removed |
 | `_clusters(group)` | rows of one body + material -> lists of rows that are one deposit |

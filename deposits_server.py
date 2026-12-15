@@ -56,6 +56,24 @@ def _backups():
             time.sleep(3600)
 
 
+# A Depleted mark this old is taken off: active again for everyone. As the plugin's
+# rs_core/yields.RETURN_DAYS.
+RETURN_DAYS = 40
+
+
+def _returns():
+    """lift_old_marks() at start and every hour."""
+    while True:
+        try:
+            count = lift_old_marks(_utc(datetime.datetime.now(datetime.timezone.utc)))
+            if count:
+                logger.info(f'{count} deposits depleted {RETURN_DAYS} d ago or more: active again')
+        except Exception:
+            logger.exception('old Depleted marks not taken off')
+
+        time.sleep(3600)
+
+
 UPDATE_CHECK_DAYS = deposits_config.get('UPDATE_CHECK_DAYS', 1)
 
 
@@ -90,6 +108,7 @@ async def _lifespan(_app):
         pid.write(str(os.getpid()))
 
     threading.Thread(target=_backups, name='backup', daemon=True).start()
+    threading.Thread(target=_returns, name='returns', daemon=True).start()
     threading.Thread(target=_update_check, name='update-check', daemon=True).start()
     deposits_admin.start()
 
@@ -337,7 +356,9 @@ def _name_of(row):
 
 def _download_entry(deposit):
     """One deposit as the download sends it; "deleted": true only on a deleted one."""
-    depleted_by = deposit.depleted_by if deposit.depleted else None
+    # A deleted duplicate's mark would land on the plugin's bookmark of the kept one.
+    depleted = bool(deposit.depleted) and deposit.deleted_time is None
+    depleted_by = deposit.depleted_by if depleted else None
 
     entry = {
         'id': deposit.id,
@@ -353,8 +374,8 @@ def _download_entry(deposit):
         'rigs': deposit.rigs,
         'density': _name_of(deposit.density),
         'amount': _name_of(deposit.amount),
-        'depleted': bool(deposit.depleted),
-        'depleted_at': _iso(deposit.depleted_time),
+        'depleted': depleted,
+        'depleted_at': _iso(deposit.depleted_time) if depleted else None,
         'mined_again_at': _iso(deposit.mined_again_time),
         'marked_at': _iso(deposit.marked_time),
         'terrain': _name_of(deposit.terrain),
@@ -369,17 +390,26 @@ def _download_entry(deposit):
     return entry
 
 
-def changes(session, after, deleted=False):
+# Commander id -> (`after` of the next page, highest rev at the start) of their full download
+# (`after` 0). Its pages leave the deposits deleted before that out. Any other `after` is not its
+# next page: another PC of theirs. Not kept over a restart: the pages left then list them.
+_full = {}
+
+
+def changes(session, commander_id, after, deleted=False):
     """Deposits with rev > `after`, oldest change first, at most PAGE
     -> (rev to ask from next, list, more).
     `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev;
     listed with "deleted": true only when `deleted` (the request's "features" has "deleted"),
-    else left out.
+    else left out; a full download leaves them out, too (_full).
     Details: docs/code.md#deposits_server
     """
     top = deposits_util.top_rev(session)
-    if after > top:
-        after = 0
+    next_page, full_to = _full.get(commander_id, (None, 0))
+    if after == 0 or after > top:
+        after, full_to = 0, top
+    elif after != next_page:
+        full_to = 0
 
     Deposit = deposits_orm.Deposit
     relations = (Deposit.system, Deposit.body, Deposit.material, Deposit.density,
@@ -393,8 +423,11 @@ def changes(session, after, deleted=False):
                  .limit(PAGE))
     rows = session.scalars(statement).all()
 
-    out = [_download_entry(d) for d in rows if d.deleted_time is None or deleted]
+    out = [_download_entry(d) for d in rows
+           if d.deleted_time is None or (deleted and d.rev > full_to)]
     last = rows[-1].rev if rows else after
+    if full_to:
+        _full[commander_id] = (last, full_to)
 
     return last, out, last < top
 
@@ -406,7 +439,7 @@ def store(session, commander, fields, now):
     planet_radius. Anyone: amount, a depleted mark (depleted_by = the sender), a missing
     planet_radius, system address or journal body id (deposits_util.get_system, get_body).
     depleted is cleared only by `mined_again_at` newer than the mark; a depleted mark not newer
-    than `mined_again_time` is ignored.
+    than `mined_again_time`, or RETURN_DAYS old, is ignored.
     Details: docs/code.md#deposits_server
     """
     system = deposits_util.get_system(session, fields['system'], fields['system_address'])
@@ -450,7 +483,7 @@ def store(session, commander, fields, now):
         deposit.latitude = fields['latitude']
         deposit.longitude = fields['longitude']
 
-    # Position stays the first upload's: two own bookmarks within 100 m would move it
+    # Position stays the first upload's: two own bookmarks within 120 m would move it
     # back and forth.
     if by_spotter:
         density = deposits_util.lookup(session, deposits_orm.Density, fields['density'])
@@ -491,6 +524,38 @@ def store(session, commander, fields, now):
     return 'new' if created else 'changed'
 
 
+def _clear_depleted(deposit):
+    """Active, without the mark's time and name; amount 'Depleted' becomes unread."""
+    deposit.depleted = False
+    deposit.depleted_time = None
+    deposit.depleted_by = None
+
+    if deposit.amount is not None and deposit.amount.name == 'Depleted':
+        deposit.amount = None
+
+
+def lift_old_marks(now):
+    """Take off every Depleted mark RETURN_DAYS d old or more (without a time: marked_time
+    counts). Each gets a new rev: the team downloads it. Returns the count. Takes WRITE_LOCK."""
+    Deposit = deposits_orm.Deposit
+    since = sqlalchemy.func.coalesce(Deposit.depleted_time, Deposit.marked_time)
+    statement = (sqlalchemy.select(Deposit)
+                 .where(Deposit.depleted, Deposit.deleted_time.is_(None),
+                        since <= now - datetime.timedelta(days=RETURN_DAYS))
+                 .order_by(Deposit.id))
+
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        pending = deposits_util.lookup(session, deposits_orm.ImportState, 'pending')
+        rows = session.scalars(statement).all()
+        for rev, deposit in enumerate(rows, deposits_util.next_rev(session)):
+            _clear_depleted(deposit)
+            deposit.rev = rev
+            deposit.import_state = pending
+        session.commit()
+
+    return len(rows)
+
+
 def _apply_depleted(deposit, commander, fields, now, created):
     """Set or clear the Depleted mark from one upload (rules: store())."""
     again = fields['mined_again_at']
@@ -499,17 +564,16 @@ def _apply_depleted(deposit, commander, fields, now, created):
     mined_after_mark = bool(again) and (deposit.depleted_time is None
                                         or again > deposit.depleted_time)
     mark_after_mined = deposit.mined_again_time is None or marked_at > deposit.mined_again_time
+    old_mark = fields['depleted'] and marked_at <= now - datetime.timedelta(days=RETURN_DAYS)
 
     # Mined after the Depleted mark (plugin: a ton REGEN_DAYS+ after it):
     # active again, from anyone.
     if not fields['depleted'] and deposit.depleted and mined_after_mark:
-        deposit.depleted = False
-        deposit.depleted_time = None
+        _clear_depleted(deposit)
         deposit.mined_again_time = again
-        deposit.depleted_by = None
 
-        if deposit.amount is not None and deposit.amount.name == 'Depleted':
-            deposit.amount = None
+    elif old_mark and not deposit.depleted:
+        _clear_depleted(deposit)
 
     elif fields['depleted'] and not deposit.depleted and mark_after_mined:
         deposit.depleted = True
@@ -720,7 +784,7 @@ def submit(data: dict):
         if after is None:
             answer['rev'] = deposits_util.top_rev(session)
         else:
-            rev, page, more = changes(session, after, with_deleted)
+            rev, page, more = changes(session, commander.id, after, with_deleted)
             answer.update(rev=rev, more=more, deposits=page)
 
             if page:

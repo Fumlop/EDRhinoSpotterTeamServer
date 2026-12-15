@@ -1,4 +1,4 @@
-"""README images docs/admin-control-room.png and docs/admin-deposits.png from a scratch server.
+"""README images docs/admin-control-room.png, docs/admin-commanders.png and docs/admin-deposits.png from a scratch server.
 
     .venv/Scripts/python.exe e2e/make_docs_images.py
 
@@ -6,7 +6,6 @@ Starts this server on free ports with a db and .env in e2e/out/make_docs_images/
 and deposits, renders the admin pages with headless Microsoft Edge (no window on screen). The repo's .env,
 db and server.pid are not read or written. Read the pngs back before committing them.
 """
-import base64
 import json
 import os
 import e2eout
@@ -44,22 +43,25 @@ def free_port():
         return s.getsockname()[1]
 
 
+BROWSER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+
+
 def call(url, body=None, form=None, auth=False):
+    """`auth`: as the admin's browser, with the session of the login."""
     head, data = {}, None
     if auth:
-        head = {"Authorization": "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode(),
-                "Origin": "null", "Sec-Fetch-Site": "same-origin"}
+        head = {"Origin": "null", "Sec-Fetch-Site": "same-origin"}
     if body is not None:
         data, head["Content-Type"] = json.dumps(body).encode(), "application/json"
     elif form is not None:
         data, head["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
-    with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=head), timeout=10) as answer:
+    with BROWSER.open(urllib.request.Request(url, data=data, headers=head), timeout=10) as answer:
         return answer.read().decode()
 
 
 def edge_png(html_path, png, height):
     """Render `html_path` with headless Edge to `png`, 1440 x `height` px. Returns the png's bytes, 0 when not made."""
-    subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size=1440,{height}",
+    subprocess.run([EDGE, "--headless=new", "--lang=en-US", "--disable-gpu", "--hide-scrollbars", f"--window-size=1440,{height}",
                     f"--screenshot={png}", pathlib.Path(html_path).as_uri()], capture_output=True, timeout=60)
     return os.path.getsize(png) if os.path.exists(png) else 0
 
@@ -87,7 +89,7 @@ def main():
     try:
         for _ in range(60):
             try:
-                call(admin + "/", auth=True)
+                call(admin + "/login", form={"password": PASSWORD}, auth=True)
                 break
             except OSError:
                 time.sleep(0.5)
@@ -95,17 +97,19 @@ def main():
         for name, trial in COMMANDERS:
             page = call(admin + "/commanders", form={"name": name, "trial": trial}, auth=True)
             keys.append(page.split("<code>")[1].split("</code>")[0])
-        for who, system, body, material, lat, lon in DEPOSITS:
+        for n, (who, system, body, material, lat, lon) in enumerate(DEPOSITS):
             call(upload + "/submit", body={"access_key": keys[who], "deposits": [{
-                "system": system, "body": body, "location": 1, "material": material, "rigs": 4,
+                "system": system, "body": body, "location": 1, "material": material, "rigs": (6, 4, 5, 3)[n % 4],
                 "latitude": lat, "longitude": lon, "planet_radius": 1_800_000.0, "amount": "High",
                 "density": "Medium", "depleted": False, "depleted_at": None,
                 "marked_at": "2026-12-12T18:30:00Z", "commander": "x"}]})
         found = call(admin + "/deposits?" + urllib.parse.urlencode({"commander": "CMDR Tamsin Rook"}), auth=True)
         rook = re.search(r'action="/commanders/(\d+)/delete-deposits"', found).group(1)
         call(admin + f"/commanders/{rook}/active", form={"active": 0}, auth=True)
+        call(admin + "/commanders/1/role", form={"role": "admin"}, auth=True)
         call(admin + "/backup", form={}, auth=True)
-        render(admin, "/", "admin-control-room", height=1060)
+        render(admin, "/", "admin-control-room", height=580)
+        render(admin, "/commanders", "admin-commanders", height=900)
         render(admin, "/deposits", "admin-deposits", opened=1, height=620)
     finally:
         server.terminate()

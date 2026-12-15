@@ -6,13 +6,19 @@ PLUGIN_DIR, default %LOCALAPPDATA%/EDMarketConnector/plugins/RhinoSpotter; the p
 Writes e2e/out/<harness>/report.txt, server.log, upload.log (gitignored: holds a db copy). Exit code 1 on a failure.
 """
 
+import base64
 import collections
+import concurrent.futures
+import contextlib
 import datetime
 import json
 import logging
 import math
 import os
 import e2eout
+import hashlib
+import hmac
+import html
 import pathlib
 import random
 import re
@@ -152,11 +158,845 @@ def stop_server(proc):
     proc.wait(10)
 
 
+class AdminCookie(requests.auth.AuthBase):
+    """The admin session `token` on a request."""
+    def __init__(self, token):
+        self.token = token
+
+    def __call__(self, request):
+        request.headers["Cookie"] = f"rs_admin={self.token}"
+        return request
+
+
+def admin_login(admin, password, code="", headers=None, name=""):
+    """POST /login, then /login/code when the server asks for a code, as the forms do
+    -> (last response, AdminCookie or None)."""
+    headers = {"Sec-Fetch-Site": "same-origin", **(headers or {})}
+
+    def cookie(answer, name):
+        return (re.search(rf"\b{name}=([^;\s]+)", answer.headers.get("Set-Cookie", "")) or [None, None])[1]
+
+    answer = requests.post(admin + "/login", data={"name": name, "password": password}, timeout=10,
+                           headers=headers, allow_redirects=False)
+    waiting = cookie(answer, "rs_admin_code")
+    if answer.status_code == 200 and waiting:
+        answer = requests.post(admin + "/login/code", data={"code": code}, timeout=10, allow_redirects=False,
+                               headers={**headers, "Cookie": f"rs_admin_code={waiting}"})
+    token = cookie(answer, "rs_admin")
+    return answer, AdminCookie(token) if token else None
+
+
+def totp(key, step):
+    """RFC 6238 code (SHA-1, 6 digits) of a base32 `key` for 30 s step `step`."""
+    digest = hmac.new(base64.b32decode(key), step.to_bytes(8, "big"), "sha1").digest()
+    at = digest[19] % 16
+    return str((int.from_bytes(digest[at:at + 4], "big") % 2 ** 31) % 10 ** 6).zfill(6)
+
+
 def cli(*args, env):
     """deposits_cli.py with the venv; (exit code, stdout + stderr)."""
     done = subprocess.run([VPY, "deposits_cli.py", *args], cwd=EXAMPLE, env=env,
                           capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
+
+
+WRONG_CODE = "Wrong code, or used already: wait for the next one."
+
+
+def admin_public_checks(first_env, admin_port, admin_closed_with):
+    """30. The admin login with ADMIN_TOTP behind an https proxy at 127.0.0.1, which the test plays."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Public-" + "w8Rt3Vn6Yb"
+    rfc = base64.b32encode(b"12345678901234567890").decode()
+    check("30 the test's own TOTP gives the RFC 6238 value (premise)", totp(rfc, 59 // 30) == "287082", totp(rfc, 1))
+
+    code, said = cli("totp", env=first_env)
+    key = (re.search(r"ADMIN_TOTP=([A-Z2-7]+)", said) or [None, ""])[1]
+    _, said2 = cli("totp", env=first_env)
+    check("30 deposits_cli.py totp: a 160-bit key and its otpauth address, another one each time",
+          code == 0 and len(key) == 32 and f"secret={key}&" in said and key not in said2, f"rc {code}, {len(key)} characters")
+
+    public = {"ADMIN_PASSWORD": password, "ADMIN_TOTP": key, "ADMIN_PROXY": "127.0.0.1"}
+    for name, change, word in (
+            ("ADMIN_PROXY without ADMIN_TOTP", {"ADMIN_TOTP": ""}, "ADMIN_PROXY needs ADMIN_TOTP"),
+            ("ADMIN_PROXY=*", {"ADMIN_PROXY": "*"}, "ADMIN_PROXY=*"),
+            ("ADMIN_PROXY=10.0.0.1,0.0.0.0/0", {"ADMIN_PROXY": "10.0.0.1,0.0.0.0/0"}, "trusts every address"),
+            ("ADMIN_TOTP not base32", {"ADMIN_TOTP": "not-a-key-1890"}, "ADMIN_TOTP"),
+            ("ADMIN_TOTP of 5 bytes", {"ADMIN_TOTP": "MFRGGZDF"}, "under 16 bytes")):
+        log_name = f"public-{word.split()[0].strip('*=')}-{len(name)}.log"
+        closed, said = admin_closed_with({**public, **change}, log_name)
+        check(f"30 {name}: admin UI off with an ERROR, upload server runs, key not in the log",
+              closed and "ERROR admin UI off" in said and word in said and key not in said and "not-a-key" not in said,
+              said.strip()[-160:])
+
+    proc, _ = start_server(EXAMPLE, {**first_env, **public}, "public.log")
+
+    def up():
+        try:
+            return requests.get(admin + "/login", timeout=1).status_code == 200
+        except requests.RequestException:
+            return False
+    wait_for(up, 10)
+    used = [0]
+
+    def next_code():
+        """A code not used yet; waits when the next one is over a step ahead."""
+        step = max(used[0] + 1, int(time.time()) // 30)
+        while step > int(time.time()) // 30 + 1:
+            time.sleep(0.5)
+        used[0] = step
+        return totp(key, step)
+
+    def via(visitor, proto="https"):
+        return {"X-Forwarded-For": visitor, "X-Forwarded-Proto": proto}
+
+    def status(auth, headers=None):
+        return requests.get(admin + "/", auth=auth, headers=headers, timeout=5, allow_redirects=False).status_code
+
+    http = requests.get(admin + "/login", headers=via("198.51.100.1", "http"), timeout=5).status_code
+    nameless = requests.get(admin + "/login", headers={"X-Forwarded-Proto": "https"}, timeout=5).status_code
+    https = requests.get(admin + "/login", headers=via("198.51.100.1"), timeout=5)
+    check("30 through the proxy: http 403, without X-Forwarded-For 403, https 200 with HSTS, no code asked on the first page",
+          (http, nameless, https.status_code) == (403, 403, 200) and "max-age=" in https.headers.get("Strict-Transport-Security", "")
+          and 'name="code"' not in https.text, f"{http}, {nameless}, {https.status_code}")
+
+    me = via("203.0.113.5")
+    good = next_code()
+    old = totp(key, int(time.time()) // 30 - 2)
+    tries = {"no code": (password, ""), "wrong code": (password, "12345x"), "code 60 s old": (password, old),
+             "wrong password, right code": ("wrong-password-1", good)}
+    said = {name: admin_login(admin, p, c, via("203.0.113.6"))[0] for name, (p, c) in tries.items()}
+    texts = {re.search(r'class="bad">([^<]*)', r.text)[1] for r in said.values()}
+    answer, auth = admin_login(admin, password, good, me)
+    again, _ = admin_login(admin, password, good, me)
+    check("30 password and code needed: 401 without code, wrong, 60 s old, or wrong password, the page says which; "
+          "both right logs in; the same code again 401",
+          all(r.status_code == 401 for r in said.values()) and texts == {"Wrong password.", WRONG_CODE}
+          and answer.status_code == 303 and status(auth, me) == 200 and again.status_code == 401,
+          f"{[r.status_code for r in said.values()]}, {texts}, {answer.status_code}, again {again.status_code}")
+    flags = answer.headers.get("Set-Cookie", "").lower()
+    check("30 cookie over https: HttpOnly, Secure, SameSite=strict, 24 h",
+          all(f in flags for f in ("httponly", "secure", "samesite=strict", "max-age=86400")), re.sub(r"=[^;]{20,}", "=...", flags))
+
+    shared = next_code()
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        both = [f.result()[0].status_code for f in
+                [pool.submit(admin_login, admin, password, shared, via(f"203.0.113.{20 + i}")) for i in range(8)]]
+    check("30 one code in 8 logins at once: one gets in", sorted(both) == [303] + [401] * 7, both)
+
+    faked = [admin_login(admin, f"guess-{i}", "000000", via(f"10.1.2.{i}, 198.51.100.7"))[0].status_code for i in range(12)]
+    other = admin_login(admin, "guess", "000000", via("198.51.100.8"))[0].status_code
+    check("30 12 guesses with a faked address in front of the real one: 10 x 401, then 429; another visitor not locked",
+          faked == [401] * 10 + [429] * 2 and other == 401, f"{faked}, other {other}")
+    six = [admin_login(admin, "guess", "000000", via(f"2001:db8:1:2::{i:x}"))[0].status_code for i in range(1, 12)]
+    check("30 11 guesses from 11 addresses of one IPv6 /64: the 11th 429", six == [401] * 10 + [429], six)
+
+    flood = [admin_login(admin, "guess", "000000", via(f"192.0.2.{i}"))[0].status_code for i in range(1, 121)]
+    stranger = admin_login(admin, password, "000000", via("203.0.113.99"))[0].status_code
+    tunnel, tunnel_auth = admin_login(admin, password, next_code())
+    tunnel_flags = tunnel.headers.get("Set-Cookie", "").lower()
+    check("30 guesses from over 100 addresses: new logins 429; the open session and a login through the SSH tunnel work",
+          flood[0] == 401 and flood[-1] == 429 and stranger == 429 and status(auth, me) == 200
+          and tunnel.status_code == 303 and status(tunnel_auth) == 200 and "secure" not in tunnel_flags,
+          f"{flood.count(401)} x 401, {flood.count(429)} x 429, session {status(auth, me)}, tunnel {tunnel.status_code}")
+
+    big = requests.post(admin + "/login", data={"password": "x" * 20000}, headers={**me, "Sec-Fetch-Site": "same-origin"}, timeout=5).status_code
+    chunked = requests.post(admin + "/login", data=iter([b"password=x"]), headers={**me, "Sec-Fetch-Site": "same-origin"}, timeout=5).status_code
+    cross = requests.post(admin + "/login", data={"password": password}, headers={**me, "Sec-Fetch-Site": "cross-site"}, timeout=5).status_code
+    check("30 /login: form of 20 KB 413, without Content-Length 411, sent from another site 403", (big, chunked, cross) == (413, 411, 403),
+          f"{big}, {chunked}, {cross}")
+
+    out = requests.post(admin + "/logout", auth=auth, headers={**me, "Sec-Fetch-Site": "same-origin"}, timeout=5, allow_redirects=False)
+    check("30 Log out: that session ends on the server, the other one stays",
+          out.status_code == 303 and status(auth, me) == 303 and status(tunnel_auth) == 200, f"{out.status_code}, {status(auth, me)}")
+    stop_server(proc)
+    said = log_text("public.log")
+    wrong_lines = said.count("admin: wrong login from") + said.count("admin: right password, wrong code from")
+    check("30 log: logins, wrong ones with the real address, refusals once, no line per refused guess; no password, key or code",
+          "admin: login from 203.0.113.5" in said and "admin: wrong login from 198.51.100.7, 10 in 10 min" in said
+          and said.count("logins from 198.51.100.7 refused") == 1 and said.count("new logins refused") == 1 and "right password, wrong code from 203.0.113.6" in said
+          and wrong_lines == 100 and not any(secret in said for secret in (
+              "10.1.2.", password, key, good, shared, "guess", "000000", "12345x", "wrong-password")),
+          f"{wrong_lines} wrong-login lines")
+
+    # The proxy is another machine: the same headers from 127.0.0.1 are not believed.
+    elsewhere = {**first_env, **public, "ADMIN_PROXY": "192.0.2.1"}
+    proc, _ = start_server(EXAMPLE, elsewhere, "elsewhere.log")
+    wait_for(up, 10)
+    posing = requests.get(admin + "/login", headers=via("198.51.100.1"), timeout=5).status_code
+    wait_for(lambda: time.time() % 30 < 15, 20)                # no step change during the next three logins
+    step = int(time.time()) // 30
+    ahead2 = admin_login(admin, password, totp(key, step + 2))[0].status_code
+    ahead1, auth = admin_login(admin, password, totp(key, step + 1))
+    earlier = admin_login(admin, password, totp(key, step))[0].status_code
+    check("30 ADMIN_PROXY is another address: its headers from here not believed, 403", posing == 403, posing)
+    check("30 code 60 s ahead 401, 30 s ahead accepted (clock off), the earlier one after it 401",
+          (ahead2, ahead1.status_code, earlier) == (401, 303, 401), f"{ahead2}, {ahead1.status_code}, {earlier}")
+    before = status(auth)
+    stop_server(proc)
+    proc, _ = start_server(EXAMPLE, elsewhere, "elsewhere.log")
+    wait_for(up, 10)
+    after = status(auth)
+    stop_server(proc)
+    proc, _ = start_server(EXAMPLE, {**elsewhere, "ADMIN_PASSWORD": password + "-new"}, "elsewhere.log")
+    wait_for(up, 10)
+    changed = [status(auth)]
+    stop_server(proc)
+    proc, _ = start_server(EXAMPLE, elsewhere, "elsewhere.log")
+    wait_for(up, 10)
+    changed.append(status(auth))
+    token = auth.token
+    with contextlib.closing(sqlite3.connect(first_env["DEPOSITS_DB"])) as conn:
+        kept = str(conn.execute("SELECT * FROM admin_session").fetchall())
+    fast = [hashlib.sha256(t.encode()).hexdigest() for t in (password, f"{password}\n{key}", f"{password}\n")]
+    check("30 a login outlives a server restart; another ADMIN_PASSWORD ends it, also when the old one returns; db holds no token or fast hash of the password",
+          (before, after) == (200, 200) and changed == [303, 303] and not any(x in kept for x in (token, password, *fast)),
+          f"{before}, restart {after}, password changed {changed}")
+    stop_server(proc)
+
+    short = ("import sys, uvicorn, deposits_login as l\nl.SESSION_S, l.CODE_S = 4, 1\n"
+             "uvicorn.run('deposits_server:app', host='127.0.0.1', port=int(sys.argv[1]))")
+    proc = subprocess.Popen([VPY, "-c", short, str(free_port())], cwd=EXAMPLE,
+                            env={**first_env, "ADMIN_PASSWORD": password, "ADMIN_TOTP": key, "LOG_DIR": log_dir("short-session.log")},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    servers.append(proc)
+    wait_for(up, 20)
+    same = {"Sec-Fetch-Site": "same-origin"}
+    half = requests.post(admin + "/login", data={"password": password}, headers=same, timeout=5)
+    halfway = half.cookies.get("rs_admin_code")
+    inside = requests.get(admin + "/", cookies={"rs_admin": halfway}, timeout=5, allow_redirects=False).status_code
+    time.sleep(1.5)
+    late = requests.post(admin + "/login/code", data={"code": next_code()}, cookies={"rs_admin_code": halfway},
+                         headers=same, timeout=5, allow_redirects=False)
+    check("30 after the password alone: code page, its cookie opens nothing; code after its time (cut to 1 s): password again",
+          half.status_code == 200 and 'name="code"' in half.text and inside == 303 and late.status_code == 401
+          and 'name="password"' in late.text and "rs_admin=" not in late.headers.get("Set-Cookie", ""),
+          f"{half.status_code}, {inside}, {late.status_code}")
+    _, auth = admin_login(admin, password, next_code())
+    seen = []
+    for _ in range(10):                                        # 5 s, a request every 0.5 s
+        seen.append(status(auth))
+        time.sleep(0.5)
+    check("30 a session ends by itself (time cut to 4 s), also when it is used all the time",
+          seen[:6] == [200] * 6 and seen[-1] == 303, f"{seen}")
+    stop_server(proc)
+
+
+def admin_invite_checks(first_env, admin_port):
+    """31. Logins of further admins by one-time link, behind the https proxy the test plays."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Invite-" + "k4Tz8Qm2Ds"
+    main_key = base64.b32encode(os.urandom(20)).decode()
+    env = {**first_env, "ADMIN_PASSWORD": password, "ADMIN_TOTP": main_key, "ADMIN_PROXY": "127.0.0.1"}
+    proc, base = start_server(EXAMPLE, env, "invite.log")
+    used, links = {}, []
+
+    def up():
+        try:
+            return requests.get(admin + "/login", timeout=1).status_code == 200
+        except requests.RequestException:
+            return False
+    wait_for(up, 10)
+
+    def code_of(key):
+        """A code of `key` not used yet."""
+        step = max(used.get(key, 0) + 1, int(time.time()) // 30)
+        while step > int(time.time()) // 30 + 1:
+            time.sleep(0.5)
+        used[key] = step
+        return totp(key, step)
+
+    via_proxy = {"X-Forwarded-For": "198.51.100.200", "X-Forwarded-Proto": "https"}
+
+    def visit(path, auth=None, data=None, visitor="203.0.113.5"):
+        headers = {"X-Forwarded-For": visitor, "X-Forwarded-Proto": "https", "Host": "manage.example",
+                   "Sec-Fetch-Site": "same-origin"}
+        return requests.request("GET" if data is None else "POST", admin + path, data=data, auth=auth, headers=headers,
+                                timeout=20, allow_redirects=False)
+
+    def enter(name, word, key, visitor="203.0.113.5"):
+        return admin_login(admin, word, code_of(key) if key else "", {"X-Forwarded-For": visitor, "X-Forwarded-Proto": "https"}, name)
+
+    def db(sql, *values):
+        with contextlib.closing(sqlite3.connect(first_env["DEPOSITS_DB"])) as conn, conn:
+            return conn.execute(sql, values).fetchall()
+
+    def cid(name):
+        return db("SELECT id FROM commander WHERE name = ?", name)[0][0]
+
+    def link(name, auth):
+        """(path of a new one-time link, its page, its key)."""
+        made = visit(f"/commanders/{cid(name)}/invite", auth, {})
+        url = re.search(r"<code>(https://manage\.example(/invite/[\w-]+))</code>", made.text)
+        links.append(url[2].split("/")[-1])
+        page = visit(url[2]).text
+        return url[2], page, re.search(r"secret=([A-Z2-7]{32})&amp;", page)[1]
+
+    plain = visit("/login").text
+    _, main = enter("", password, main_key)
+    for name in ("E2E Ada", "E2E Bea"):
+        visit("/commanders", main, {"name": name})
+
+    def added(data):
+        page = visit("/commanders", main, data)
+        found = re.search(r"<code>https://manage\.example(/key/[\w-]{43})</code>", page.text)
+        return page, found and found[1]
+
+    def badge(name):
+        return re.search(re.escape(name) + r'</b><span class="badge[^"]*">([^<]*)<', visit("/commanders", main).text)[1]
+
+    full, cy_link = added({"name": "E2E Cy", "rights": "full", "trial": "14"})
+    trial, _ = added({"name": "E2E Tia", "rights": "trial", "trial": "14"})
+    wrong = [added({"name": "E2E Nix", **data})[0].status_code for data in
+             ({"rights": "trial"}, {"rights": "trial", "trial": "5"}, {"rights": "admin", "trial": "14"})]
+    twice, second = added({"name": "E2E Cy", "rights": "full"})
+    rows = db("SELECT name, access_key, trial_until IS NOT NULL FROM commander WHERE name IN ('E2E Cy', 'E2E Tia', 'E2E Nix') ORDER BY name")
+    first_cy = rows[0][1]
+    check("31 add: a one-time link, no key on the page; Full member with the trial's date still sent: no trial; Trial without or with a wrong date, made-up rights: 400, not added; a second time: exists already, no link",
+          cy_link and [(n, t) for n, _, t in rows] == [("E2E Cy", 0), ("E2E Tia", 1)] and wrong == [400] * 3
+          and "Upload only for now" in trial.text and "Upload only for now" not in full.text and "E2E Cy exists already." in twice.text and not second
+          and not any(re.search(r"[0-9a-f]{64}", p.text) for p in (full, trial, twice)), f"{wrong}, {[r[2] for r in rows]}")
+    new_link = f"/commanders/{cid('E2E Cy')}/link"
+    waits = [badge("E2E Cy"), "E2E Cy" in visit("/commanders?role=waiting", main).text]
+    newer = re.search(r"(/key/[\w-]{43})</code>", visit(new_link, main, {}).text)[1]
+    old_gone = visit(cy_link, None, {}).status_code
+    db("UPDATE setting SET value = substr(value, 1, 65) || '2026-01-01T00:00:00' WHERE name = ?", f"key_link_{cid('E2E Cy')}")
+    late = badge("E2E Cy")
+    newest = re.search(r"(/key/[\w-]{43})</code>", visit(new_link, main, {}).text)[1]
+    shown = visit(newest, None, {}).text
+    after = [badge("E2E Cy"), "<b>E2E Cy</b>" in visit("/commanders?role=waiting", main).text]
+    none_left = visit(new_link, main, {}).text
+    links += [p[5:] for p in (cy_link, newer, newest)]
+    check("31 card: LINK NOT OPENED and its filter, LINK EXPIRED, ACTIVE once opened; New link: the same key, the link before dead; none after it was opened",
+          waits == ["LINK NOT OPENED", True] and old_gone == 404 and late == "LINK EXPIRED" and f"<code>{first_cy}</code>" in shown
+          and after == ["ACTIVE", False] and "No new link" in none_left and "/key/" not in none_left, f"{waits}, {old_gone}, {late}, {after}")
+    before = visit(f"/commanders/{cid('E2E Ada')}/invite", main, {}).status_code
+    for name in ("E2E Ada", "E2E Bea"):
+        visit(f"/commanders/{cid(name)}/role", main, {"role": "admin"})
+    check("31 without further admins the login page asks for no name; no link for a commander with role user (400)",
+          'name="name"' not in plain and before == 400, before)
+
+    path, page, key = link("E2E Ada", main)
+    hours = db("SELECT (julianday(invite_until) - julianday('now')) * 24 FROM admin_login")[0][0]
+    visit(f"/commanders/{cid('E2E Ada')}/active", main, {"active": 0})
+    while_off = visit(path).status_code
+    visit(f"/commanders/{cid('E2E Ada')}/active", main, {"active": 1})
+    opened = [requests.request(how, admin + path, headers={**via_proxy, "User-Agent": "Discordbot/2.0"}, timeout=5).status_code
+              for how in ("GET", "HEAD", "GET")]
+    check("31 link: 24 h; 404 while its commander is disabled; opened by a chat preview it stays open",
+          23.9 < hours < 24.1 and while_off == 404 and opened[0] == opened[2] == 200 and visit(path).status_code == 200,
+          f"{hours:.2f} h, disabled {while_off}, {opened}")
+    uri = html.unescape(re.search(r'href="(otpauth:[^"]+)"', page)[1])
+    drawn = subprocess.run([VPY, "-c", "import segno, sys; print(segno.make(sys.argv[1], micro=False).svg_inline("
+                                       "scale=5, dark='#000', light='#fff'))", uri], capture_output=True, text=True).stdout.strip()
+    check("31 link page without a login: the QR code is that of the key shown, and names the commander",
+          key in re.search(r'class="clip">([^<]+)', page)[1] and drawn and drawn in page and "E2E%20Ada" in uri and key != main_key,
+          uri.replace(key, "..."))
+
+    word = "Ada-long-password-1"
+    early = enter("E2E Ada", word, key)[0].status_code
+    bad = {"short": ("short", "short", totp(key, int(time.time()) // 30)), "differ": (word, word + "x", totp(key, int(time.time()) // 30)),
+           "code": (word, word, "000000")}
+    wrong = {n: visit(path, None, dict(zip(("password", "repeat", "code"), v))) for n, v in bad.items()}
+    texts = [re.search(r'class="bad">([^<]*)', r.text)[1] for r in wrong.values()]
+    check("31 before the link is used: login 401; short or differing password, wrong code 400 with the reason, link still open",
+          early == 401 and all(r.status_code == 400 and "Set-Cookie" not in r.headers for r in wrong.values())
+          and [t.split()[0] for t in texts] == ["Password:", "The", "Wrong"] and visit(path).status_code == 200,
+          f"{early}, {texts}")
+
+    good = code_of(key)
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        both = list(pool.map(lambda _: visit(path, None, {"password": word, "repeat": word, "code": good}), range(6)))
+    codes = sorted(r.status_code for r in both)
+    first = next(r for r in both if r.status_code == 303)
+    ada = AdminCookie(re.search(r"rs_admin=([^;]+)", first.headers["Set-Cookie"])[1])
+    made_up = visit("/invite/" + "A" * 43)
+    check("31 link used 6 times at once: one gets in (cookie Secure, HttpOnly), then 404, the same page as a made-up link",
+          codes == [303] + [404] * 5 and visit("/", ada).status_code == 200 and visit(path).status_code == 404
+          and visit(path).text == made_up.text and all(f in first.headers["Set-Cookie"].lower() for f in ("secure", "httponly", "samesite=strict")),
+          codes)
+
+    stored = db("SELECT password, invite FROM admin_login WHERE commander_id = ?", cid("E2E Ada"))[0]
+    path_b, _, key_b = link("E2E Bea", main)
+    word_b = "Bea-long-password-2"
+    bea = visit(path_b, None, {"password": word_b, "repeat": word_b, "code": code_of(key_b)})
+    bea = AdminCookie(re.search(r"rs_admin=([^;]+)", bea.headers["Set-Cookie"])[1])
+    tries = {"Ada, Bea's code": ("E2E Ada", word, key_b), "Ada, Bea's password": ("E2E Ada", word_b, key),
+             "Ada, main password": ("E2E Ada", password, key), "Ada, no code": ("E2E Ada", word, ""),
+             "main, Ada's password": ("", word, main_key), "Cy, no admin": ("E2E Cy", word, key), "nobody": ("E2E Nobody", word, key)}
+    said = {n: enter(*t, visitor="203.0.113.77")[0] for n, t in tries.items()}
+    texts = {n: re.search(r'class="bad">([^<]*)', r.text)[1] for n, r in said.items()}
+    expected = {n: "Wrong name or password." for n in tries} | {"main, Ada's password": "Wrong password.",
+                "Ada, Bea's code": WRONG_CODE, "Ada, no code": WRONG_CODE}
+    again = enter("E2E Ada", word, key)[0].status_code
+    twice = admin_login(admin, word, totp(key, used[key]), via_proxy, "E2E Ada")[0].status_code
+    check("31 login by name: only own password with own code; 7 wrong mixes 401, an unknown name reads like a wrong password; the same code again 401; password stored as scrypt hash",
+          [r.status_code for r in said.values()] == [401] * 7 and texts == expected and (again, twice) == (303, 401)
+          and word not in stored[0] and re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{128}", stored[0]) and stored[1] is None,
+          f"{[r.status_code for r in said.values()]}, {texts}, right {again}, again {twice}")
+
+    visit("/commanders", main, {"name": "E2E Dee"})
+    visit(f"/commanders/{cid('E2E Dee')}/role", main, {"role": "admin"})
+    path_d, _, key_d = link("E2E Dee", main)
+    word_d = "Dee-long-password-4"
+    dee = visit(path_d, None, {"password": word_d, "repeat": word_d, "code": ""})
+    dee = AdminCookie(re.search(r"rs_admin=([^;]+)", dee.headers["Set-Cookie"])[1])
+    plain_in, dee2 = enter("E2E Dee", word_d, "")
+    wrong_d = enter("E2E Dee", word, "")[0].status_code
+    main_no_code = enter("", password, "")[0]
+    card = visit("/commanders", main).text
+    check("31 set up without a code: in with name and password alone, no code page; the main login is still asked for its code",
+          visit("/", dee).status_code == 200 and plain_in.status_code == 303 and visit("/", dee2).status_code == 200
+          and wrong_d == 401 and main_no_code.status_code == 401 and 'name="code"' in main_no_code.text
+          and "set up, password only" in card and "set up, password and code" in card,
+          f"{plain_in.status_code}, wrong {wrong_d}, main without code {main_no_code.status_code}")
+
+    def ask(name, word):
+        answer = requests.post(admin + "/login", data={"name": name, "password": word}, headers={**via_proxy, "Sec-Fetch-Site": "same-origin"},
+                               timeout=10, allow_redirects=False)
+        return re.search(r"rs_admin_code=([^;]+)", answer.headers.get("Set-Cookie", ""))[1]
+
+    def code_for(waiting, code):
+        cookie = {"Cookie": f"rs_admin_code={waiting}"} if waiting else {}
+        return requests.post(admin + "/login/code", data={"code": code}, headers={**via_proxy, **cookie, "Sec-Fetch-Site": "same-origin"},
+                             timeout=10, allow_redirects=False).status_code
+    waiting = ask("E2E Ada", word)
+    skips = [code_for("", code_of(key)), code_for("made-up", code_of(main_key)), code_for(waiting, code_of(main_key))]
+    cli("disable", "E2E Ada", env=first_env)
+    skips.append(code_for(waiting, code_of(key)))
+    cli_back = visit(f"/commanders/{cid('E2E Ada')}/active", main, {"active": 1}).status_code
+    right = code_for(waiting, code_of(key))
+    check("31 code page: no password first, a made-up cookie, another login's code, or disabled meanwhile 401; then right 303, once",
+          skips == [401] * 4 and cli_back == 303 and right == 303 and code_for(waiting, code_of(key)) == 401, f"{skips}, right {right}")
+
+    def seconds(name):
+        start = time.perf_counter()
+        enter(name, "wrong-password-9", "", visitor=f"198.51.100.{len(took)}")
+        return time.perf_counter() - start
+    took = []
+    for _ in range(7):
+        took.append((seconds("E2E Ada"), seconds("E2E Nobody")))
+    known, unknown = (sorted(t)[3] for t in zip(*took))
+    check("31 unknown name answered as fast as a known one (median of 7, within 40 %)", 0.6 < unknown / known < 1.67,
+          f"known {known * 1000:.0f} ms, unknown {unknown * 1000:.0f} ms")
+
+    shown = {what: {html.unescape(n) for n in re.findall(r'<div class="head"><b>([^<]*)</b>', visit("/commanders" + what, main).text)}
+             for what in ("", "?role=admin", "?role=user", "?role=%3Cb%3E")}
+    roles = dict(db("SELECT c.name, r.name FROM commander c JOIN role r ON r.id = c.role_id WHERE c.deleted_time IS NULL"))
+    by_role = {r: {n for n, role in roles.items() if role == r} for r in ("admin", "user")}
+    check("31 filter: all, admins, users; an unknown role shows all",
+          shown[""] == set(roles) == shown["?role=%3Cb%3E"] and shown["?role=admin"] == by_role["admin"]
+          and shown["?role=user"] == by_role["user"] and by_role["admin"] and by_role["user"], f"{shown}")
+    home = visit("/commanders", ada).text
+    folder = os.path.join(os.path.dirname(first_env["DEPOSITS_DB"]), "backups")
+    copies = sorted(os.listdir(folder))
+    denied = [visit(f"/commanders/{cid('E2E Bea')}/{what}", ada, data).status_code for what, data in
+              (("active", {"active": 0}), ("delete", {"confirm": "E2E Bea"}), ("role", {"role": "user"}), ("invite", {}), ("key", {}))]
+    denied += [visit(f"/commanders/{cid('E2E Cy')}/role", ada, {"role": "admin"}).status_code,
+               visit(f"/commanders/{cid('E2E Ada')}/invite", ada, {}).status_code, visit("/backup", ada, {}).status_code]
+    allowed = [visit(f"/commanders/{cid('E2E Cy')}/active", ada, {"active": 0}).status_code, visit("/deposits", ada).status_code]
+    state = db("SELECT c.name, c.active, r.name FROM commander c JOIN role r ON r.id = c.role_id "
+               "WHERE c.name IN ('E2E Bea', 'E2E Cy') ORDER BY c.name")
+    check("31 an invited admin: no links, roles, backups, disabling, deleting or keys of admins (403, not offered, nothing changed); commanders and deposits yes",
+          denied == [403] * 8 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
+          and "/invite" not in home and "/role" not in home and "/backup" not in home and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
+
+    keys_of = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')"))
+    cy, shown_bea = f"/commanders/{cid('E2E Cy')}/key", visit(f"/commanders/{cid('E2E Bea')}/key", main, {}).text
+    shown_cy, by_link, no_login = visit(cy, ada, {}).text, visit(cy, main), visit(cy, None, {})
+    check("31 admin page at its own address: the key page shows no key, a user's nor an admin's; keys unchanged; not by GET, not without a login",
+          "/new-key" in shown_cy and "/new-key" in shown_bea and cy in home
+          and by_link.status_code == 405 and no_login.status_code == 303
+          and not any(k in shown_cy + shown_bea + by_link.text + no_login.text + home for k in keys_of.values())
+          and dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')")) == keys_of,
+          f"GET {by_link.status_code}, no login {no_login.status_code}")
+
+    def send(with_key):
+        return requests.post(base + "/submit", json={"access_key": with_key, "deposits": []}, timeout=10)
+
+    visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 1})
+    old_cy, cy_new = keys_of["E2E Cy"], f"/commanders/{cid('E2E Cy')}/new-key"
+    old_token = send(old_cy).json()["upload_token"]
+    worked = send(old_token).status_code
+    refused = [visit(cy_new, None, {"old": old_cy[:8]}).status_code, visit(cy_new, main).status_code,
+               visit(cy_new, ada, {}).status_code,
+               visit(f"/commanders/{cid('E2E Bea')}/new-key", ada, {"old": keys_of["E2E Bea"][:8]}).status_code]
+    made_up = visit(cy_new, ada, {"old": "0" * 8}).text
+    kept = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')")) == keys_of
+    made = visit(cy_new, ada, {"old": old_cy[:8]}).text
+    again = visit(cy_new, ada, {"old": old_cy[:8]}).text
+    cy_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
+    key_path = re.search(r"<code>https://manage\.example(/key/[\w-]{43})</code>", made)[1]
+    answers = [send(k).status_code for k in (old_cy, old_token, cy_key)]
+    check("31 new key: not offered on the card itself; refused without a login, by GET, without or with a wrong start of the old key, for an admin by an invited one",
+          "/new-key" in shown_cy and "/new-key" not in home and refused == [303, 405, 422, 403]
+          and "replaced already" in made_up and "/key/" not in made_up and kept, f"{refused}")
+    check("31 new key: the admin gets a link, not the key; old key and its upload token 401 at once, the new one 200; sent twice: no second one",
+          "only E2E Cy should open it. If you open it, it is used up." in made and cy_key not in made + again and cy_key != old_cy and len(cy_key) == 64 and worked == 200
+          and answers == [401, 401, 200] and "replaced already" in again, f"{answers}")
+
+    def key_row(change=None):
+        if change:
+            db(f"UPDATE setting SET value = substr(value, 1, 65) || strftime('%Y-%m-%dT%H:%M:%S', 'now', ?) "
+               f"WHERE name = 'key_link_{cid('E2E Cy')}'", change)
+        return db("SELECT (julianday(substr(value, 66)) - julianday('now')) * 24, value FROM setting WHERE name = ?", f"key_link_{cid('E2E Cy')}")
+
+    hours, stored = key_row()[0]
+    previews = [visit(key_path) for _ in range(3)]
+    key_row("-1 second")
+    late = [visit(key_path).status_code, visit(key_path, None, {}).status_code]
+    key_row("+1 hour")
+    visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 0})
+    late += [visit(key_path).status_code, visit(key_path, None, {}).status_code]
+    visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 1})
+    foreign = requests.post(admin + key_path, headers={**via_proxy, "Sec-Fetch-Site": "cross-site"}, timeout=10).status_code
+    check("31 key link: 24 h, its token not in the db; opened without a script (chat preview) it stays open and shows no key; too old or commander disabled: 404; from another site: 403",
+          23.9 < hours <= 24 and key_path[5:] not in stored and [p.status_code for p in previews] == [200] * 3
+          and not any(cy_key in p.text or "E2E Cy" in p.text for p in previews) and late == [404] * 4 and foreign == 403, f"{hours:.2f} h, {late}, {foreign}")
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        opened = list(pool.map(lambda _: visit(key_path, None, {}), range(6)))
+    gone = [visit(key_path).status_code, visit(key_path, None, {}).status_code]
+    won = [o.text for o in opened if o.status_code == 200]
+    check("31 key link: opened 6 times at once: the key once, then 404; no row left",
+          len(won) == 1 and f"<code>{cy_key}</code>" in won[0] and sum(cy_key in o.text for o in opened) == 1 and gone == [404, 404] and not key_row(),
+          f"{[o.status_code for o in opened]}, {gone}")
+    unused = re.search(r"(/key/[\w-]{43})</code>", visit(cy_new, ada, {"old": cy_key[:8]}).text)[1]
+    second_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
+    newest = re.search(r"(/key/[\w-]{43})</code>", visit(cy_new, ada, {"old": second_key[:8]}).text)[1]
+    ends = [visit(unused).status_code, visit(unused, None, {}).status_code, visit(newest).status_code]
+    visit(f"/commanders/{cid('E2E Cy')}/delete", main, {"confirm": "E2E Cy"})
+    visit("/commanders", main, {"name": "E2E Cy"})
+    ends += [visit(newest).status_code, visit(newest, None, {}).status_code]
+    third_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
+    links += [p[5:] for p in (key_path, unused, newest)]
+    check("31 key link: a newer key ends the older link; deleted and added again: the link from before does not open the new key",
+          ends == [404, 404, 200, 404, 404], f"{ends}")
+
+    code, _ = cli("disable", "E2E Bea", env=first_env)
+    off = [visit("/", bea).status_code, enter("E2E Bea", word_b, key_b)[0].status_code]
+    visit(f"/commanders/{cid('E2E Bea')}/active", main, {"active": 1})
+    on = [visit("/", bea).status_code, enter("E2E Bea", word_b, key_b)[0].status_code]
+    check("31 deposits_cli.py disable: session gone at the next click, login 401; enabled again: old session stays gone, login works",
+          code == 0 and off == [303, 401] and on == [303, 303], f"{off}, {on}")
+
+    new_path, _, new_key = link("E2E Ada", main)
+    replaced = [visit("/", ada).status_code, enter("E2E Ada", word, key)[0].status_code]
+    newer_path, _, newer_key = link("E2E Ada", main)
+    old_link = visit(new_path).status_code
+    db("UPDATE admin_login SET invite_until = datetime('now', '-1 second') WHERE commander_id = ?", cid("E2E Ada"))
+    late = [visit(newer_path).status_code,
+            visit(newer_path, None, {"password": word, "repeat": word, "code": totp(newer_key, int(time.time()) // 30)}).status_code]
+    db("UPDATE admin_login SET invite_until = datetime('now', '+1 hour') WHERE commander_id = ?", cid("E2E Ada"))
+    fresh = visit(newer_path, None, {"password": word, "repeat": word, "code": code_of(newer_key)}).status_code
+    check("31 new link: old session and login end, an older link 404; after its time 404; used: old session stays ended",
+          replaced == [303, 401] and old_link == 404 and late == [404, 404] and fresh == 303
+          and visit("/", ada).status_code == 303 and len({key, new_key, newer_key}) == 3, f"{replaced}, {old_link}, {late}, {fresh}")
+
+    _, ada = enter("E2E Ada", word, newer_key)
+    _, bea = enter("E2E Bea", word_b, key_b)
+    inside = [visit("/", ada).status_code, visit("/", bea).status_code]
+    visit(f"/commanders/{cid('E2E Ada')}/role", main, {"role": "user"})
+    visit(f"/commanders/{cid('E2E Bea')}/delete", main, {"confirm": "E2E Bea"})
+    outside = [visit("/", ada).status_code, visit("/", bea).status_code]
+    visit(f"/commanders/{cid('E2E Dee')}/delete", main, {"confirm": "E2E Dee"})
+    outside.append(visit("/", dee).status_code)
+    left = db("SELECT count(*) FROM admin_login")[0][0]
+    check("31 made user, or deleted: session ends, the login row is gone; the main login stays in",
+          inside == [200, 200] and outside == [303] * 3 and left == 0 and visit("/", main).status_code == 200, f"{inside}, {outside}, {left} rows")
+
+    sly = [requests.get(admin + "/", headers={"Host": h}, timeout=5, allow_redirects=False).status_code for h in ("a/login?x=", "a/invite/?x=")]
+    check("31 Host header made to look like /login or /invite/: no page without a login", 200 not in sly, sly)
+    tunnel = admin_login(admin, password, code_of(main_key))[1]
+    visit(f"/commanders/{cid('E2E Ada')}/role", main, {"role": "admin"})
+    near = requests.post(f"{admin}/commanders/{cid('E2E Ada')}/invite", auth=tunnel, headers={"Sec-Fetch-Site": "same-origin"}, timeout=5).text
+    links.append(re.search(r"/invite/([\w-]+)</code>", near)[1])
+    check("31 link made through the SSH tunnel: the page says it works only on this PC", "works only on this PC" in near)
+    stop_server(proc)
+
+    said = log_text("invite.log")
+    secret = [word, word_b, word_d, key_d, waiting, password, main_key, key, key_b, new_key, newer_key, good, old_cy, cy_key, first_cy, second_key, third_key, old_token, *links]
+    check("31 log: who changed what (invited admin by name), links made and used; no password, key, code or link",
+          "admin 'E2E Ada': commander 'E2E Cy' disabled" in said and "admin: one-time link for the admin login of 'E2E Ada' made" in said
+          and "admin 'E2E Ada': one-time link used from 203.0.113.5" in said and "admin 'E2E Ada': login from 203.0.113.5" in said
+          and "admin 'E2E Ada': new access key for commander 'E2E Cy', with a one-time link" in said
+          and said.count("access key of commander 'E2E Cy' opened by its one-time link from 203.0.113.5") == 2
+          and "Traceback" not in said and not any(s in said for s in secret), [s[:4] for s in secret if s in said])
+
+
+def migration_checks(first_env, admin_port):
+    """33. A database sent by a one-time upload link."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Move-" + "p7Rw3Nc9Xa"
+    home = os.path.join(OUT, "move")
+    folder, env = os.path.join(home, "migration"), {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(home, "ed_deposits.db")}
+    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
+        env.pop(name, None)
+    os.makedirs(home)
+    proc, _ = start_server(EXAMPLE, env, "move.log")
+    wait_for(lambda: log_text("move.log").count("admin UI on"), 10)
+    _, main = admin_login(admin, password)
+    page = {"Sec-Fetch-Site": "same-origin"}
+
+    old = os.path.join(home, "old.db")                     # a 1.5.0-like file: the live schema without 2.0.0's tables
+    with contextlib.closing(sqlite3.connect(first_env["DEPOSITS_DB"])) as src, contextlib.closing(sqlite3.connect(old)) as dst:
+        src.backup(dst)
+        dst.executescript("DROP TABLE admin_session; DROP TABLE admin_login; UPDATE setting SET value='1.5.0' WHERE name='db_version'")
+        want = [dst.execute(q).fetchone()[0] for q in
+                ("SELECT count(*) FROM commander", "SELECT count(*) FROM deposit WHERE deleted_time IS NULL")]
+    good = open(old, "rb").read()
+    with_trigger = os.path.join(home, "trigger.db")
+    shutil.copy(old, with_trigger)
+    with contextlib.closing(sqlite3.connect(with_trigger)) as conn:
+        # Named as a table made after it: a check by name finds only the table.
+        conn.executescript("CREATE TRIGGER zz AFTER UPDATE ON deposit BEGIN DELETE FROM commander; END; CREATE TABLE zz (a)")
+    other = os.path.join(home, "other.db")
+    with contextlib.closing(sqlite3.connect(other)) as conn:
+        conn.executescript("CREATE TABLE note (text)")
+
+    def new_link():
+        made = requests.post(admin + "/migration", auth=main, headers=page, timeout=10).text
+        return re.search(r"/migrate/[\w-]{43}", made)[0]
+
+    def send(path, data, headers=None):
+        return requests.post(admin + path, files={"file": ("../../evil.db", data)}, headers=headers, timeout=60)
+
+    def stored():
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    start = requests.get(admin + "/", auth=main, timeout=5).text
+    stranger = requests.post(admin + "/migration", headers=page, timeout=5, allow_redirects=False).status_code
+    older, link = new_link(), new_link()
+    open_page = requests.get(admin + link, timeout=5)
+    check("33 button on the control room; link needs the login; its page opens without one; a newer link ends the older",
+          'action="/migration"' in start and stranger == 303 and open_page.status_code == 200 and 'type="file"' in open_page.text
+          and requests.get(admin + older, timeout=5).status_code == 404, f"{stranger}, {open_page.status_code}")
+
+    big = b"x" * (200 * 1024)
+    bogus = [send("/migrate/" + "A" * 43, big, page).status_code, send(older, big, page).status_code, send(link + "x", big).status_code]
+    with socket.create_connection(("127.0.0.1", admin_port), timeout=5) as raw:
+        raw.sendall(f"POST {link} HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=b\r\n"
+                    f"Content-Length: {51 * 1024 * 1024}\r\n\r\n".encode())
+        too_big = raw.recv(64).split()[1]
+    check("33 a made-up or older link reads no large body (413); over 50 MB 413 also on the valid one",
+          bogus == [413] * 3 and too_big == b"413" and stored() == [], f"{bogus}, {too_big}")
+
+    wrong = {"text": b"hello", "empty": b"", "other": open(other, "rb").read(), "trigger": open(with_trigger, "rb").read(),
+             "cut": good[:len(good) // 2]}
+    answers = {what: send(link, data, page) for what, data in wrong.items()}
+    none = requests.post(admin + link, data={"a": "b"}, headers=page, timeout=5).status_code
+    check("33 no database, another one, one with a trigger, a cut one, no file: 400 with what to do, nothing kept, link still open",
+          all(a.status_code == 400 and "ed_deposits.db" in a.text for a in answers.values()) and none == 400 and stored() == []
+          and requests.get(admin + link, timeout=5).status_code == 200, f"{ {k: a.status_code for k, a in answers.items()} }, {none}, {stored()}")
+
+    with socket.create_connection(("127.0.0.1", admin_port), timeout=5) as raw:         # one that never finishes
+        raw.sendall(f"POST {link} HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=b\r\n"
+                    f"Content-Length: {1024 * 1024}\r\n\r\n--b".encode())
+        time.sleep(1)
+        second = send(link, good).status_code
+        others = requests.get(admin + "/login", timeout=5).status_code
+    freed = wait_for(lambda: send(link, b"hello").status_code == 400, 10)
+    check("33 an upload that hangs: a second one 409, the rest of the page works; its end frees the place",
+          second == 409 and others == 200 and freed and stored() == [], f"{second}, {others}, {stored()}")
+
+    live_before = open(env["DEPOSITS_DB"], "rb").read()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        codes = sorted(a.status_code for a in pool.map(lambda _: send(link, good), range(4)))    # as curl: no Origin
+    files = stored()
+    same = len(files) == 1 and open(os.path.join(folder, files[0]), "rb").read() == good
+    start = requests.get(admin + "/", auth=main, timeout=5).text
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn:
+        live = conn.execute("SELECT count(*) FROM commander").fetchone()[0]
+    said = log_text("move.log")
+    check("33 sent 4 times at once: one is kept, byte for byte, under the server's own name; the link is used up; listed for the main login",
+          codes.count(200) == 1 and all(c in (200, 404, 409, 413) for c in codes) and same and re.fullmatch(r"upload-[\d-]+\.db", files[0])
+          and requests.get(admin + link, timeout=5).status_code == 404 and files[0] in start
+          and not os.path.exists(os.path.join(home, "evil.db")), f"{codes}, {files}")
+    check("33 the running database is not replaced; counts in the log, the link not",
+          live == 0 and live_before and f"received from 127.0.0.1: {want[0]} commanders, {want[1]} deposits" in said
+          and link.split("/")[-1] not in said and older.split("/")[-1] not in said, f"{live} commanders live, sent {want}")
+
+    link = new_link()
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+        conn.execute("UPDATE setting SET value = substr(value, 1, 65) || '2026-01-01T00:00:00' WHERE name = 'migration_link'")
+    late = [requests.get(admin + link, timeout=5).status_code, send(link, good, page).status_code]
+    check("33 link older than 24 h (time moved in the db): 404, file refused", late[0] == 404 and late[1] in (404, 413) and stored() == files, f"{late}")
+    stop_server(proc)
+
+    moved = {**env, "DEPOSITS_DB": os.path.join(folder, files[0]), "PORT": str(free_port())}
+    code, text = cli("upgrade", env=moved)
+    check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.0.0" in text, text.strip()[-200:])
+
+
+def download_checks(first_env, admin_port):
+    """35. Deleted deposits in the download; the key page with the admin page on 127.0.0.1. Own db, 7 per page."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Down-" + "q7Lw3Nc9Xs"
+    env = {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(OUT, "download", "ed_deposits.db"), "PAGE": "7"}
+    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
+        env.pop(name, None)
+    os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
+    _, base = start_server(EXAMPLE, env, "download.log")
+    wait_for(lambda: log_text("download.log").count("admin UI on"), 10)
+    key = re.search(r"[0-9a-f]{64}", cli("add", "Ada", env=env)[1])[0]
+    mark = {"depleted": True, "depleted_at": f"{datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3):%Y-%m-%dT%H:%M:%SZ}"}
+    requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        entry(f"D {n}", float(n), 5.0, **(mark if n in (2, 3, 9) else {})) for n in range(1, 21)]})
+
+    def delete(*which, rev=None):
+        with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+            for n in which:
+                conn.execute("UPDATE deposit SET deleted_time = '2026-12-14 22:00:00.000000', rev = coalesce(?, rev) WHERE latitude = ?", (rev, n))
+
+    def page(after, features=("deleted",)):
+        return requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [], "after": after, "features": list(features)}).json()
+
+    def pages(after, between=None, **kind):
+        got = []
+        while True:
+            answer = page(after, **kind)
+            got += answer["deposits"]
+            if not answer["more"]:
+                return {int(d["latitude"]): d for d in got}
+            after = answer["rev"]
+            if between:
+                between = between()
+    delete(2, 9, 17)
+    live = set(range(1, 21)) - {2, 9, 17}
+    full = pages(0)
+    check("35 full download, 3 pages: no deleted deposit on any of them; a live one keeps its Depleted mark",
+          set(full) == live and not any("deleted" in d for d in full.values()) and full[3]["depleted"] is True, sorted(full))
+    delta = pages(1)
+    gone = [delta.get(n, {}) for n in (2, 9, 17)]
+    check("35 later download: the deleted ones with deleted true and without their Depleted mark (it would land on the kept duplicate)",
+          set(delta) == set(range(2, 21)) and all(d.get("deleted") is True and d["depleted"] is False and d["depleted_at"] is None
+                                                  and d["depleted_by"] is None for d in gone) and delta[3]["depleted"] is True,
+          [(d.get("deleted"), d.get("depleted"), d.get("depleted_at")) for d in gone])
+    during = pages(0, between=lambda: delete(12, rev=21))
+    check("35 deleted while a full download runs: that one is listed, those from before are not; plugin without the feature gets none",
+          set(during) - {12} == live - {12} and during[12].get("deleted") is True and set(pages(1, features=())) == live - {1, 12}, sorted(during))
+    second = {}
+    def other_pc():
+        second.update(pages(1))
+    pages(0, between=other_pc)
+    page(0)                                                  # a full download given up after its first page
+    check("35 second PC of the same commander, while the first runs a full download or gave one up: gets every deleted one",
+          all({2, 9, 12, 17} <= {n for n, d in got.items() if d.get("deleted")} for got in (second, pages(1))), sorted(second))
+    check("35 after above the highest rev (db replaced): a full download", not any("deleted" in d for d in pages(999).values()))
+
+    _, auth = admin_login(admin, password)
+    origin = {"Sec-Fetch-Site": "same-origin"}
+    def press(path, **data):
+        return requests.post(admin + path, data=data, auth=auth, headers=origin, timeout=10).text
+    added = re.search(r"<code>([0-9a-f]{64})</code>", press("/commanders", name="Bob", rights="full"))[1]
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn:
+        bob = conn.execute("SELECT id FROM commander WHERE name = 'Bob'").fetchone()[0]
+    again = press(f"/commanders/{bob}/key")
+    other = re.search(r"<code>([0-9a-f]{64})</code>", press(f"/commanders/{bob}/new-key", old=added[:8]))[1]
+    works = [requests.post(base + "/submit", timeout=10, json={"access_key": k, "deposits": []}).status_code for k in (added, other)]
+    home = requests.get(admin + "/commanders", auth=auth, timeout=10).text
+    check("35 admin page on 127.0.0.1 (nobody else could open a link): add, show and new key give the key itself, no link, card ACTIVE",
+          f"<code>{added}</code>" in again and works == [401, 200] and "/key/" not in again and "LINK" not in home
+          and "Add and show key" in home and other not in home, works)
+
+
+def deposits_filter_checks(first_env, admin_port):
+    """34. Filters of the Deposits page, on a db of their own."""
+    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Filter-" + "r5Hd8Vb2Ke"
+    env = {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(OUT, "filter", "ed_deposits.db")}
+    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
+        env.pop(name, None)
+    os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
+    proc, base = start_server(EXAMPLE, env, "filter.log")
+    wait_for(lambda: log_text("filter.log").count("admin UI on"), 10)
+    key = re.search(r"[0-9a-f]{64}", cli("add", "Ada", env=env)[1])[0]
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def day(days):
+        return f"{now - datetime.timedelta(days=days):%Y-%m-%d}"
+
+    def spot(n, system, marked=None, **over):
+        mark = {} if marked is None else {"depleted": True, "depleted_at": day(marked) + "T00:00:00Z"}
+        return entry(over.pop("body", f"{system} {n}"), float(n), 5.0, system=system, marked_at=day(30) + "T12:00:00Z", **{**mark, **over})
+
+    # F1 active, F2 marked 10 d ago, F3 marked 20 d ago, F4 marked without a time (bookmark 30 d old),
+    # F5 marked and deleted; all uploaded 5 d ago except F6, active, today.
+    requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(1, "Aramo"), spot(2, "Aramo", 10), spot(3, "Eme", 20), spot(4, "Eme", 1), spot(5, "Eme", 1), spot(6, "Eme")]})
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+        conn.execute("UPDATE deposit SET uploaded_time = ? WHERE latitude < 6", (day(5) + " 00:00:00.000000",))
+        conn.execute("UPDATE deposit SET depleted_time = NULL WHERE latitude = 4")
+        conn.execute("UPDATE deposit SET deleted_time = ? WHERE latitude = 5", (day(0) + " 00:00:00.000000",))
+    _, auth = admin_login(admin, password)
+
+    def found(**params):
+        page = requests.get(admin + "/deposits", params=params, auth=auth, timeout=10)
+        assert page.status_code == 200, (params, page.status_code)
+        return sorted(int(n) for n in re.findall(r"<td>(?:Aramo|Eme) (\d)</td>", page.text)), page.text
+
+    everything, plain = found()
+    got = {what: found(**params)[0] for what, params in {
+        "depleted": {"state": "depleted"}, "active": {"state": "active"}, "made up": {"state": "<b>"},
+        "deleted": {"state": "deleted"}, "deleted from today": {"state": "deleted", "since": day(0)},
+        "deleted from tomorrow": {"state": "deleted", "since": day(-1)}, "Aramo depleted": {"q": "aramo", "state": "depleted"},
+        "depleted from day 10": {"state": "depleted", "since": day(10)}, "depleted from day 9": {"state": "depleted", "since": day(9)},
+        "depleted from day 30": {"state": "depleted", "since": day(30)}, "uploaded from day 5": {"since": day(5)},
+        "uploaded from day 4": {"since": day(4)}, "active from day 4": {"state": "active", "since": day(4)},
+        "no date": {"since": "31.12.2026"}}.items()}
+    want = {"depleted": [2, 3, 4], "active": [1, 6], "made up": [1, 2, 3, 4, 5, 6], "deleted": [5], "deleted from today": [5],
+            "deleted from tomorrow": [], "Aramo depleted": [2],
+            "depleted from day 10": [2], "depleted from day 9": [], "depleted from day 30": [2, 3, 4],
+            "uploaded from day 5": [1, 2, 3, 4, 5, 6], "uploaded from day 4": [6], "active from day 4": [6], "no date": [1, 2, 3, 4, 5, 6]}
+    check("34 Deposits page: all, active, depleted, deleted, with a system name and with a date (that day included)",
+          everything == [1, 2, 3, 4, 5, 6] and got == want, {k: (v, want[k]) for k, v in got.items() if v != want[k]} or f"{len(got)} filters")
+    _, page = found(commander="Ada", state="depleted", since=day(25))
+    _, whole = found(commander="Ada")
+    check("34 column Depleted with the day of the mark; the choice stays in the form and in the way back of a delete; 'Delete all' only beside the unfiltered list",
+          "<th>Depleted</th>" in plain and f"<span class=warn>{day(10)}</span>" in plain and "<span class=warn>yes</span>" in plain
+          and '<option value="depleted" selected>' in page and f'type="date" value="{day(25)}"' in page
+          and f'commander=Ada&amp;state=depleted&amp;since={day(25)}&amp;medal="' in page
+          and "/delete-deposits" in whole and "/delete-deposits" not in page)
+
+    # (number, rigs, location, depleted, deleted) on one body; latitude 1 degree apart.
+    medals = [(1, 4, 1, 0, 0), (2, 6, 1, 1, 0), (3, 5, 2, 0, 0), (4, 7, 2, 0, 1), (5, 7, 3, 0, 0), (6, 3, 4, 0, 0)]
+    requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(n, "Medal", 1 if depleted else None, body="Medal body", latitude=20.0 + n, rigs=rigs, location=location, material="Ruby")
+        for n, rigs, location, depleted, _ in medals] + [spot(9, "Plain", rigs=3)]})
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+        conn.execute("UPDATE deposit SET deleted_time = ? WHERE latitude = 24", (day(0) + " 00:00:00.000000",))
+
+    def medal_page(**params):
+        """(system line's medal, [(location's colour, location, rigs, own medal)])"""
+        text = requests.get(admin + "/deposits", params={"q": "Medal body", **params}, auth=auth, timeout=10).text
+        line = re.search(r'<summary><b>Medal</b>(?:<span class="medal (\w+)" title="\d+ rigs">(\d)</span>)?', text)
+        return line and line.groups(), sorted(re.findall(
+            r'<b class="(\w*)">(\d)</b></td><td class="mono">(?:<span class="medal (\w+)" title="\d rigs">)?(\d)', text))
+
+    line, found_rows = medal_page()
+    check("34 medals: system and location of their best spot neither depleted nor deleted; own one on each such spot; 3 rigs none, 7 gold",
+          line == ("gold", "7") and found_rows == sorted([("bronze", "1", "bronze", "4"), ("bronze", "1", "", "6"), ("silver", "2", "silver", "5"),
+                                                          ("silver", "2", "", "7"), ("gold", "3", "gold", "7"), ("", "4", "", "3")])
+          and "medal" not in re.search(r"<summary><b>Plain</b>.*?</summary>", found()[1])[0], f"{line}, {found_rows}")
+    narrow = [medal_page(medal="bronze"), medal_page(state="deleted"), medal_page(since=day(-1))]
+    check("34 medals do not follow the filter: bronze only, deleted only: the system stays gold, location 2 silver",
+          narrow == [(("gold", "7"), [("bronze", "1", "bronze", "4")]), (("gold", "7"), [("silver", "2", "", "7")]), (None, [])], narrow)
+    check("34 column Lat, Lon with 4 decimals", "<th>Lat, Lon</th>" in plain and '<td class="mono">1.0000, 5.0000</td>' in plain)
+    by_medal = {m: sorted(r[3] for r in medal_page(medal=m)[1]) for m in ("gold", "silver", "bronze", "tin")}
+    by_medal["gold active"] = sorted(r[3] for r in medal_page(medal="gold", state="active")[1])
+    check("34 filter gold, silver, bronze; with the state; another word: all",
+          by_medal == {"gold": ["6", "7", "7"], "silver": ["5"], "bronze": ["4"], "tin": ["3", "4", "5", "6", "7", "7"], "gold active": ["7"]}, by_medal)
+    # 2,000,000 m radius: 1 degree of latitude = 34,906.585 m.
+    made = {m: requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(50, f"Near {m}"), {**spot(50, f"Near {m}"), "latitude": 50.0 + m / 34906.585}]}).json()["new"] for m in (119, 121)}
+    east = {m: requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(60, f"East {m}"), {**spot(60, f"East {m}"), "longitude": 5.0 + m / 34906.585 / math.cos(math.radians(60))}]}).json()["new"]
+        for m in (119, 121)}
+    other = requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(70, "Same place"), {**spot(70, "Same place"), "material": "Ruby"}, {**spot(70, "Same place"), "body": "Same place b"}]}).json()["new"]
+    check("34 same spot: 119 m apart one row, 121 m two, north and east; another material or body at the same place: its own row",
+          made == east == {119: 1, 121: 2} and other == 3, f"{made}, {east}, {other}")
+    from rs_core import medal, palette
+    style = requests.get(admin + "/login", timeout=10).text
+    theirs = {name: getattr(palette, name.upper()) for name in ("bronze", "silver", "gold")}
+    check("34 medals and colours are those of the installed plugin",
+          [medal.colour(n) for n in range(3, 8)] == [None, theirs["bronze"], theirs["silver"], theirs["gold"], theirs["gold"]]
+          and all(f".medal.{name} {{ background: {colour}; }}" in style for name, colour in theirs.items()), theirs)
+    stop_server(proc)
 
 
 def rows(db):
@@ -185,12 +1025,12 @@ def metres(radius, a_lat, a_lon, b_lat, b_lon):
 
 def near(radius, a_lat, a_lon, b_lat, b_lon):
     if radius:
-        return metres(radius, a_lat, a_lon, b_lat, b_lon) <= 100.0
+        return metres(radius, a_lat, a_lon, b_lat, b_lon) <= 120.0
     return (round(a_lat, 4), round(a_lon, 4)) == (round(b_lat, 4), round(b_lon, 4))
 
 
 def row_of(bookmark, table):
-    """The server rows a bookmark maps to: same body + material within 100 m."""
+    """The server rows a bookmark maps to: same body + material within 120 m."""
     return [r for r in table if r["body"] == bookmark["body"] and r["material"] == bookmark["material"]
             and near(bookmark["planet_radius"] or r["radius"], bookmark["latitude"], bookmark["longitude"],
                      r["lat"], r["lon"])]
@@ -235,6 +1075,86 @@ def set_bookmark(bookmark_id, **fields):
 
 def server_log():
     return log_text("server.log")
+
+
+def day(text):
+    """A 2026-12 date of these checks moved by the days since 2026-12-15: a Depleted mark of 40 d is taken off."""
+    moment = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    moved = moment + (datetime.date.today() - datetime.date(2026, 12, 15))
+    return moved.isoformat().replace("+00:00", "Z")
+
+
+def return_checks(first_env):
+    """32. Depleted marks 40 d old, on a db of their own."""
+    env = {**first_env, "DEPOSITS_DB": os.path.join(OUT, "returns", "ed_deposits.db")}
+    env.pop("ADMIN_PASSWORD", None)
+    os.makedirs(os.path.dirname(env["DEPOSITS_DB"]))
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def ago(days):
+        return (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def db(sql, *values):
+        with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+            return conn.execute(sql, values).fetchall()
+
+    proc, base = start_server(EXAMPLE, env, "returns.log")     # makes the db
+    keys = {name: re.search(r"[0-9a-f]{64}", cli("add", name, env=env)[1])[0] for name in ("Ada", "Bea")}
+
+    def send(name, *entries, after=None):
+        more = {} if after is None else {"after": after, "features": ["deleted"]}
+        return requests.post(base + "/submit", json={"access_key": keys[name], "deposits": list(entries), **more},
+                             timeout=10).json()
+
+    def team(after=0):
+        return {d["body"]: d for d in send("Ada", after=after)["deposits"]}
+
+    def spot(n, days=None, **over):
+        mark = {} if days is None else {"depleted": True, "depleted_at": ago(days), "amount": "Depleted"}
+        return entry(f"E2E R{n}", float(n), 5.0, **{"marked_at": ago(60), **mark, **over})
+
+    send("Ada", spot(1), spot(2, 41), spot(3), spot(4), spot(5), spot(6))
+    send("Bea", spot(1, 39.9), spot(3, 10), spot(4, 10), spot(5, 10))
+    got = team()
+    check("32 mark 39.9 d old: depleted, by Bea; 41 d old: stored active, amount not 'Depleted'",
+          got["E2E R1"]["depleted"] and got["E2E R1"]["depleted_by"] == "Bea"
+          and not got["E2E R2"]["depleted"] and got["E2E R2"]["depleted_at"] is None and got["E2E R2"]["amount"] is None,
+          f"{got['E2E R1']['depleted_at']}, {got['E2E R2']}")
+
+    stop_server(proc)                                          # R3-R5: 40 d pass
+    old = (now - datetime.timedelta(days=40, hours=1)).strftime("%Y-%m-%d %H:%M:%S.000000")
+    where = "WHERE body_id = (SELECT id FROM body WHERE name = ?)"
+    db(f"UPDATE deposit SET depleted_time = ? {where}", old, "E2E R3")
+    db(f"UPDATE deposit SET depleted_time = NULL {where}", "E2E R4")
+    db(f"UPDATE deposit SET depleted_time = ?, deleted_time = ? {where}", old, old, "E2E R5")
+    top = db("SELECT max(rev) FROM deposit")[0][0]
+    before = db(f"SELECT * FROM deposit {where}", "E2E R5")
+    proc, base = start_server(EXAMPLE, env, "returns.log")
+    wait_for(lambda: "2 deposits depleted 40 d ago or more: active again" in log_text("returns.log"), 10)
+    got = team(after=top)
+    check("32 server start after 40 d: R3 and R4 (no time: its marked_at) active, downloaded by the team with a rev each; R1 not",
+          set(got) == {"E2E R3", "E2E R4"} and len({d["rev"] for d in got.values()}) == 2
+          and all((d["depleted"], d["depleted_at"], d["depleted_by"], d["mined_again_at"], d["amount"])
+                  == (False, None, None, None, None) for d in got.values()) and team()["E2E R1"]["depleted"], f"{got}")
+    check("32 a deleted one is left alone", db(f"SELECT * FROM deposit {where}", "E2E R5") == before)
+
+    top = db("SELECT max(rev) FROM deposit")[0][0]
+    answers = [send("Bea", spot(3, 40.05)), send("Bea", spot(3, None)), send("Ada", spot(3, 45))]
+    states = [(a.get("new"), a.get("changed")) for a in answers]
+    amount = db(f"SELECT amount_id FROM deposit {where}", "E2E R3")[0][0]
+    check("32 the old mark sent again, by two commanders: stays active",
+          not team()["E2E R3"]["depleted"] and all(new == 0 for new, _ in states), f"{states}, amount {amount}")
+    send("Bea", spot(3, 0.01))
+    new = team()["E2E R3"]
+    check("32 a new mark after that: depleted again, by Bea", new["depleted"] and new["depleted_by"] == "Bea", f"{new}")
+
+    top = db("SELECT max(rev) FROM deposit")[0][0]
+    stop_server(proc)
+    proc, base = start_server(EXAMPLE, env, "returns.log")
+    time.sleep(1.5)
+    check("32 next start: nothing to take off, no new rev", db("SELECT max(rev) FROM deposit")[0][0] == top
+          and "Traceback" not in log_text("returns.log"))
+    stop_server(proc)
 
 
 def entry(body, lat, lon, **over):
@@ -312,8 +1232,9 @@ def main():
     with sqlite3.connect(db) as conn:
         roles = {r[0] for r in conn.execute("SELECT r.name FROM commander c JOIN role r ON r.id = c.role_id")}
         version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
-    check("2 upgrade: commanders get role user, db_version 1.6.0", roles == {"user"} and version == [("1.6.0",)],
-          f"{roles} {version}")
+        logins = conn.execute("SELECT count(*) FROM admin_login").fetchone()[0]
+    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.0.0",
+          roles == {"user"} and logins == 0 and version == [("2.0.0",)], f"{roles} {version}")
     cli("upgrade", env=env)
     check("2 second upgrade: revs unchanged", [r["rev"] for r in rows(db)] == revs, str([r["rev"] for r in rows(db)]))
 
@@ -365,9 +1286,9 @@ def main():
           early.returncode != 0 and "deposits_cli.py upgrade" in early.stderr and "move deposit.terrain" in early.stderr,
           early.stderr.strip()[-200:])
     code, said = cli("upgrade", env=mig_env)
-    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 1.6.0",
+    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.0.0",
           code == 0 and "1 same-named systems split off" in said and "1 split off per system" in said
-          and "db_version: before 1.5.0 -> 1.6.0" in said, said.strip().replace("\n", " | ")[-400:])
+          and "db_version: before 1.5.0 -> 2.0.0" in said, said.strip().replace("\n", " | ")[-400:])
     with sqlite3.connect(v14_db) as conn:
         systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
         bodies = conn.execute("SELECT b.name, s.address FROM body b JOIN system s ON s.id = b.system_id "
@@ -382,8 +1303,8 @@ def main():
     with sqlite3.connect(v14_db) as conn:
         again_rows = conn.execute("SELECT count(*) FROM deposit").fetchone()[0]
         again_systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
-    check("3b db_version 1.6.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
-          version == [("1.6.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
+    check("3b db_version 2.0.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
+          version == [("2.0.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
           and again_rows == 4 and again_systems == systems, f"{version} {again.strip()[-120:]!r} {again_rows}")
     check("3b systems: E2E Mig twice (7001, 7002), E2E Mig NoAddr without",
           systems == [("E2E Mig", 7001), ("E2E Mig", 7002), ("E2E Mig NoAddr", None)], str(systems))
@@ -429,18 +1350,20 @@ def main():
     check("5 /health 200 without a key", r.status_code == 200 and r.json() == {"status": "ok"}, r.text[:100])
 
     # 6. Alice uploads the live bookmark copy through the plugin.
-    marks = rs_api.bookmarks()
+    # Plugin 8.2.2: a teammate's bookmark only when mined again or marked depleted by this commander.
+    marks = [b for b in rs_api.bookmarks()
+             if not b["team"] or b["mined_again_at"] or (b["depleted"] and not b["depleted_by"])]
     before = len(rows(db))
     status = plugin_upload(url, keys["Alice"])
     table = [r for r in rows(db) if r["spotter"] != "Jack Sparrow"]
     check("6 Alice: plugin status", status.startswith(f"{len(marks)} bookmarks uploaded"), status)
     unmatched = [m["id"] for m in marks if not row_of(m, table)]
-    check("6 every bookmark has a row on its body + material within 100 m", not unmatched,
+    check("6 every uploaded bookmark has a row on its body + material within 120 m", not unmatched,
           f"{len(marks)} bookmarks, {len(table)} rows, unmatched ids {unmatched[:10]}")
     close = [(a["id"], b["id"]) for i, a in enumerate(table) for b in table[i + 1:]
              if a["body"] == b["body"] and a["material"] == b["material"]
              and near(a["radius"] or b["radius"], a["lat"], a["lon"], b["lat"], b["lon"])]
-    check("6 no two rows of one body + material within 100 m", not close, str(close[:10]))
+    check("6 no two rows of one body + material within 120 m", not close, str(close[:10]))
     check("6 every new row spotted by Alice", all(r["spotter"] == "Alice" for r in table),
           str({r["spotter"] for r in table}))
     all_revs = [r["rev"] for r in rows(db)]
@@ -460,7 +1383,7 @@ def main():
     # 7. Alice resends everything.
     n_rows, max_rev = len(rows(db)), max(r["rev"] for r in rows(db))
     revs_before = {r["id"]: r["rev"] for r in rows(db)}
-    # Rows 2+ bookmarks map to (bookmarks within 100 m of each other): each resend writes both, the row's
+    # Rows 2+ bookmarks map to (bookmarks within 120 m of each other): each resend writes both, the row's
     # values alternate and its rev rises. Every other row keeps its rev.
     shared = collections.Counter(r["id"] for m in marks for r in row_of(m, table))
     clustered = {row_id for row_id, n in shared.items() if n > 1}
@@ -479,7 +1402,7 @@ def main():
           len(rows(db)) == n_rows and all(r["spotter"] == "Alice" for r in table), status)
 
     # 9. Bob marks X depleted; changes Y's rigs, density and moves it 50 m. X, Y, Z: bookmarks alone on
-    # their row, not depleted, with a planet radius (50 m must stay inside the 100 m match).
+    # their row, not depleted, with a planet radius (50 m must stay inside the 120 m match).
     hits = {m["id"]: tuple(r["id"] for r in row_of(m, table)) for m in marks}     # row_of once: 2500 x 2500
     shared = collections.Counter(hits.values())
     single = [m for m in marks if len(hits[m["id"]]) == 1 and not m["depleted"] and m["planet_radius"]
@@ -492,7 +1415,7 @@ def main():
     new_rigs = 6 if (y["rigs"] or 0) != 6 else 2
     new_density = "Low" if y["density"] != "Low" else "High"
     moved_lat = y["latitude"] + math.degrees(50.0 / y["planet_radius"])
-    set_bookmark(x["id"], depleted_at="2026-12-13T10:00:00Z")
+    set_bookmark(x["id"], depleted_at=day("2026-12-13T10:00:00Z"))
     set_bookmark(y["id"], rigs=new_rigs, density=new_density, latitude=moved_lat)
     status = plugin_upload(url, keys["Bob"], fresh=False)
     now = {r["id"]: r for r in rows(db)}
@@ -754,7 +1677,7 @@ def main():
           and len(rs_api.bookmarks()) == len(erin) and stored_rev() <= top,
           f"{len(rs_api.bookmarks())} local, rev {stored_rev()}")
     target = next(b for b in erin if b["commander"] == "Alice" and not b["depleted"] and b["planet_radius"])
-    set_bookmark(target["id"], amount="Depleted", depleted_at="2026-12-13T11:00:00+00:00")
+    set_bookmark(target["id"], amount="Depleted", depleted_at=day("2026-12-13T11:00:00Z").replace("Z", "+00:00"))
     status = plugin_upload(url, keys["Erin"], fresh=False)
     stored = next(r for r in rows(db) if r["body"] == target["body"] and r["lat"] == target["latitude"]
                   and r["lon"] == target["longitude"])
@@ -1008,21 +1931,21 @@ def main():
         conn.close()
         return got
 
-    spot = dict(depleted=True, depleted_at="2026-12-01T10:00:00Z")
+    spot = dict(depleted=True, depleted_at=day("2026-12-01T10:00:00Z"))
     gina(entry("E2E Again", 5.0, 9.0, **spot))
     top = gina().json()["rev"]
-    r1 = frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at="2026-12-05T10:00:00Z"))
+    r1 = frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at=day("2026-12-05T10:00:00Z")))
     s1 = again_state()
     page = [d for d in gina(after=top).json().get("deposits", []) if d["body"] == "E2E Again"]
     check("23 another commander's mined_again_at after the mark: active again, sent in the download",
           r1.json().get("changed") == 1 and s1 and not s1[0][0] and s1[0][2]
-          and page and page[0]["depleted"] is False and page[0]["mined_again_at"] == "2026-12-05T10:00:00Z",
+          and page and page[0]["depleted"] is False and page[0]["mined_again_at"] == day("2026-12-05T10:00:00Z"),
           f"{r1.text[:60]} {s1} {page[:1]}")
     gina(entry("E2E Again", 5.0, 9.0, **spot))
     check("23 the old Depleted mark sent again (12-01, before 12-05): stays active", not again_state()[0][0], str(again_state()))
-    gina(entry("E2E Again", 5.0, 9.0, depleted=True, depleted_at="2026-12-10T10:00:00Z"))
+    gina(entry("E2E Again", 5.0, 9.0, depleted=True, depleted_at=day("2026-12-10T10:00:00Z")))
     frank(entry("E2E Again", 5.0, 9.0, depleted=False))
-    frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at="2026-12-08T10:00:00Z"))
+    frank(entry("E2E Again", 5.0, 9.0, depleted=False, mined_again_at=day("2026-12-08T10:00:00Z")))
     check("23 new mark 12-10; depleted false without mined_again_at, or with 12-08: stays depleted",
           bool(again_state()[0][0]), str(again_state()))
 
@@ -1261,16 +2184,22 @@ def main():
         except requests.RequestException:
             return False
     wait_for(admin_up, 10)
-    auth = ("admin", password)
+    _, auth = admin_login(admin, password)
     origin = {"Origin": admin}
     main_root = requests.get(base26 + "/", timeout=5).status_code
-    no_auth = requests.get(admin + "/", timeout=5)
-    wrong = requests.get(admin + "/", auth=("admin", "wrong-password-1"), timeout=5)
+    no_auth = requests.get(admin + "/", timeout=5, allow_redirects=False)
+    basic = requests.get(admin + "/", auth=("admin", password), timeout=5, allow_redirects=False)
+    no_auth_post = requests.post(admin + "/commanders", data={"name": "Mallory"}, headers=origin, timeout=5,
+                                 allow_redirects=False)
+    wrong, _ = admin_login(admin, "wrong-password-1")
     home = requests.get(admin + "/", auth=auth, timeout=5)
-    check("26 admin only on its own port: main port / is 404; admin 401 without and with a wrong password, 200 with it",
-          main_root == 404 and no_auth.status_code == 401 and "Basic" in no_auth.headers.get("WWW-Authenticate", "")
-          and wrong.status_code == 401 and home.status_code == 200 and "RhinoSpotter team server" in home.text,
-          f"main {main_root}, none {no_auth.status_code}, wrong {wrong.status_code}, right {home.status_code}")
+    check("26 admin only on its own port: main port / is 404; without a session (or with Basic auth) sent to /login, "
+          "wrong password 401, page after the right one",
+          main_root == 404 and [(r.status_code, r.headers.get("Location")) for r in (no_auth, basic, no_auth_post)]
+          == [(303, "/login")] * 3 and wrong.status_code == 401 and home.status_code == 200 and "Control room" in home.text
+          and 'action="/logout"' in home.text,
+          f"main {main_root}, none {no_auth.status_code}, POST {no_auth_post.status_code}, wrong {wrong.status_code}, "
+          f"right {home.status_code}")
     check("26 admin answers carry X-Frame-Options DENY and a CSP",
           home.headers.get("X-Frame-Options") == "DENY" and "frame-ancestors 'none'" in home.headers.get("Content-Security-Policy", ""))
     csrf_none = requests.post(admin + "/commanders", data={"name": "Mallory"}, auth=auth, timeout=5, allow_redirects=False)
@@ -1298,7 +2227,7 @@ def main():
     cross = requests.post(admin + "/commanders", data={"name": "Mallory"}, auth=auth, timeout=5, allow_redirects=False,
                           headers={"Origin": admin, "Sec-Fetch-Site": "cross-site"})
     check("26 browser form POST (Origin null, Sec-Fetch-Site same-origin): accepted; Sec-Fetch-Site cross-site: 403",
-          browser_like.status_code == 200 and "Browser Ann added" in browser_like.text and cross.status_code == 403,
+          browser_like.status_code == 200 and "Access key of Browser Ann" in browser_like.text and cross.status_code == 403,
           f"{browser_like.status_code}, {cross.status_code}")
     check("26 Referrer-Policy same-origin (no-referrer would make browsers send Origin: null)",
           home.headers.get("Referrer-Policy") == "same-origin", home.headers.get("Referrer-Policy"))
@@ -1313,8 +2242,16 @@ def main():
     page_ann, key_ann = add_cmdr("Ann<b>")
     _, key_bob = add_cmdr("Bob")
     dup, key_dup = add_cmdr("Bob")
-    home = requests.get(admin + "/", auth=auth, timeout=5)
-    check("26 add: page shows the 64-hex key once, the home page only its first 4; name HTML escaped; duplicate refused without 500",
+    start = requests.get(admin + "/", auth=auth, timeout=5).text
+    counted = re.search(r'<a class="big" href="/commanders">(\d+)</a>\s*<span class="dim">active · (\d+) disabled', start)
+    with sqlite3.connect(first_db) as conn:
+        active, disabled = conn.execute("SELECT sum(active), sum(NOT active) FROM commander WHERE deleted_time IS NULL").fetchone()
+    home = requests.get(admin + "/commanders", auth=auth, timeout=5)
+    check("26 commanders on a page of their own: the control room has their number and the link, no cards",
+          counted and counted.groups() == (str(active), str(disabled)) and active >= 3
+          and "Ann&lt;b&gt;" not in start and 'action="/commanders"' not in start and 'action="/commanders"' in home.text,
+          f"{counted and counted.groups()}, db {active} active, {disabled} disabled")
+    check("26 add: page shows the 64-hex key once, the commanders page only its first 4; name HTML escaped; duplicate refused without 500",
           key_ann and key_bob and key_ann not in home.text and key_ann[:4] in home.text and "Ann&lt;b&gt;" in home.text
           and "Ann<b>" not in home.text and dup.status_code == 200 and "exists already" in dup.text and key_dup is None,
           f"dup {dup.status_code}")
@@ -1417,7 +2354,7 @@ def main():
                                  " AND d.deleted_time IS NULL").fetchall()
     check("26 live deposit wins over a nearer deleted one: the upload changes the live row",
           near_live.get("new") == 1 and near_upd.get("changed") == 1 and live_rigs == [(7,)], f"{near_live} {near_upd} {live_rigs}")
-    pages = requests.get(admin + "/", auth=auth, timeout=5).text + requests.get(admin + "/deposits", auth=auth, timeout=5).text
+    pages = requests.get(admin + "/", auth=auth, timeout=5).text + requests.get(admin + "/commanders", auth=auth, timeout=5).text + requests.get(admin + "/deposits", auth=auth, timeout=5).text
     check("26 admin pages never show the admin password", password not in pages)
     with sqlite3.connect(first_db) as conn:
         victims = [r[0] for r in conn.execute("SELECT id FROM deposit WHERE deleted_time IS NULL")]
@@ -1493,13 +2430,13 @@ def main():
         rigs_t1 = conn.execute("SELECT d.rigs FROM deposit d JOIN body b ON b.id = d.body_id WHERE b.name = 'E2E T1'").fetchone()
     check("27 rigs, note, density edited on a team bookmark: not uploaded (team checksum: marks only), server rigs 3",
           "Uploading" not in tail and rigs_t1 == (3,), f"{rigs_t1}, {tail[-120:]!r}")
-    set_bookmark(t1["id"], depleted_at="2026-12-13T12:00:00+00:00")
+    set_bookmark(t1["id"], depleted_at=day("2026-12-13T12:00:00+00:00").replace("Z", "+00:00"))
     status, tail = dan_round()
     check("27 Dan marks the team bookmark T1 depleted: uploaded, server depleted_by Dan",
           "Uploading 1 bookmarks" in tail and server_row("E2E T1")[2] and server_row("E2E T1")[3] == "Dan",
           f"{status!r}, {server_row('E2E T1')}")
     requests.post(url26, json={"access_key": key_cara, "deposits": [
-        entry("E2E T2", 31.0, 41.0, terrain="flat", depleted=True, depleted_at="2026-12-13T12:30:00Z")]}, timeout=10)
+        entry("E2E T2", 31.0, 41.0, terrain="flat", depleted=True, depleted_at=day("2026-12-13T12:30:00Z"))]}, timeout=10)
     dan_round()
     t2 = dan("E2E T2")
     check("27 Cara marks T2 depleted: Dan's copy depleted, depleted_by Cara",
@@ -1575,15 +2512,34 @@ def main():
           f"{allowed.status_code}, {status!r}")
     database.PATH, upload.UPLOAD_DATA_FILEPATH = saved_paths
 
-    guesses = [requests.get(admin + "/", auth=("admin", f"guess-{i:04d}-xxxx"), timeout=5).status_code for i in range(9)]
-    locked = requests.get(admin + "/", auth=auth, timeout=5).status_code
-    check("26 10 wrong passwords: then 429 even with the right one", guesses == [401] * 9 and locked == 429,
-          f"{guesses}, then {locked}")
+    guesses = [admin_login(admin, f"guess-{i:04d}-xxxx")[0].status_code for i in range(9)]
+    locked = admin_login(admin, password)[0].status_code
+    still_in = requests.get(admin + "/", auth=auth, timeout=5, allow_redirects=False).status_code
+    check("26 10 wrong passwords: then 429 even with the right one; who is logged in stays in",
+          guesses == [401] * 9 and locked == 429 and still_in == 200, f"{guesses}, then {locked}, session {still_in}")
+    proxied = [requests.get(admin + "/login", headers={name: value}, timeout=5) for name, value in
+               (("X-Forwarded-For", "198.51.100.1"), ("X-Forwarded-Proto", "https"), ("X-Forwarded-Host", "a.example"),
+                ("Forwarded", "for=198.51.100.1"))]
+    told = log_text("admin.log").count("refused: Came through a proxy: set ADMIN_PROXY")
+    check("26 without ADMIN_PROXY a request with any proxy header is refused; answer and log (once) name ADMIN_PROXY",
+          all(r.status_code == 403 and "ADMIN_PROXY" in r.text for r in proxied) and told == 1,
+          f"{[r.status_code for r in proxied]}, {told} log lines")
+    odd = [requests.post(admin + "/login", data={"password": "x"}, headers={"Origin": value}, timeout=5).status_code
+           for value in ("http://[", "http://[::1", "null", "://")]
+    check("26 malformed Origin header without a login: 403, no 500, no traceback in the log",
+          odd == [403] * 4 and "Traceback" not in log_text("admin.log"), odd)
     stop_server(proc26)
     admin_log = log_text("admin.log")
     check("26 server log: admin actions named, no password and no key in it",
           "admin: commander 'Bob' added" in admin_log and "admin: deposit" in admin_log and password not in admin_log
           and key_ann not in admin_log and key_bob not in admin_log, admin_log.count("admin:"))
+
+    admin_public_checks(first_env, admin_port, admin_closed_with)
+    admin_invite_checks(first_env, admin_port)
+    return_checks(first_env)
+    migration_checks(first_env, admin_port)
+    deposits_filter_checks(first_env, admin_port)
+    download_checks(first_env, admin_port)
 
     # 20. Fuzz: 110 requests with mutated entries (Frank's key), 100 junk bodies before the key check.
     rng = random.Random(20261213)

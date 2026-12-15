@@ -2,7 +2,14 @@
 __pycache__/
 ed_deposits.db*
 backups/
+# Databases received by an upload link.
+migration/
+# Databases received another way, for the rehearsal.
+migrate/
 .env
+*.pem
+# Lightsail server: install and admin scripts.
+aws/
 *.wpr
 *.wpu
 # Instructions for Claude Code, not part of the server.

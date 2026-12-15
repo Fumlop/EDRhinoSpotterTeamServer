@@ -153,6 +153,44 @@ class Commander(Declarative_Base):
         return f'<{self.__class__.__name__} "{self.name}">'
 
 
+class AdminLogin(Declarative_Base):
+    """Admin page login of a commander with role admin. `password` None: invited, the link
+    not used yet.
+    Details: docs/code.md#deposits_login"""
+    __tablename__ = "admin_login"
+
+    commander_id:   Mapped[int] = mapped_column(ForeignKey("commander.id", ondelete="CASCADE"),
+                                                primary_key=True)
+
+    # deposits_login.hash_password.
+    password:       Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    # base32, 160 bit, new with every link; '' once set up without an authenticator app.
+    totp_key:       Mapped[str] = mapped_column(String(64), nullable=False)
+
+    # sha256 hex of the link's token; None once used.
+    invite:         Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    invite_until:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    commander:      Mapped["Commander"] = relationship("Commander", lazy="joined")
+
+
+class AdminSession(Declarative_Base):
+    """One login of the admin page; kept here so that it outlives a server restart."""
+    __tablename__ = "admin_session"
+
+    # sha256 hex of the cookie.
+    token:          Mapped[str] = mapped_column(String(64), primary_key=True)
+
+    # None: main login.
+    commander_id:   Mapped[int | None] = mapped_column(
+        ForeignKey("commander.id", ondelete="CASCADE"), nullable=True)
+
+    # deposits_login._opened_with: password or key changed since: no longer valid.
+    opened_with:    Mapped[str] = mapped_column(String(64), nullable=False)
+    expires:        Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+
+
 class ImportState(Declarative_Base):
     __tablename__ = "import_state"
 
@@ -270,7 +308,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '1.6.0'
+DB_VERSION = '2.0.0'
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
@@ -294,7 +332,7 @@ TERRAINS = ('flat', 'hills')
 # Commander.trial_until: upload only until the admin allows the download.
 TRIAL_OPEN = datetime.datetime(9999, 12, 31)
 
-# admin: for a later hosted admin UI; upload and download are the same for both.
+# admin: may get a login for the admin page (AdminLogin); upload and download are the same for both.
 ROLES = ('user', 'admin')
 
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),
