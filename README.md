@@ -453,6 +453,8 @@ download them. Rules:
   `system_id`), `material`; a deposit points at their `id`. `amount`
   (`Depleted`, `Low`, `Medium`, `High`), `density` (`Low`, `Medium`, `High`)
   and `terrain` (`flat`, `hills`) are filled by `init`: look them up by name.
+  Another terrain (`rough`) has a row only once an upload brought it: insert it when
+  missing.
 - `system.name` and `body.name` are not unique: insert a row only when it is
   missing (`WHERE NOT EXISTS`, below).
 - `commander_id` is the spotter: add commanders first (admin page or
