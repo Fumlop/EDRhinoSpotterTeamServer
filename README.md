@@ -344,7 +344,7 @@ access key; that still works.
   bodies. A missing `system_address` or `body_id` is filled by the first upload
   that has one.
 - The first commander to upload a deposit is its spotter. Only the spotter's
-  uploads change rigs, density, terrain (`flat` / `hills`) and location number;
+  uploads change rigs, density, terrain and location number;
   the position never moves. An upload without `terrain` (plugin before 8.1.0)
   keeps the stored one.
 - Any commander can set the amount and mark a deposit depleted; the server keeps
@@ -436,7 +436,7 @@ Each entry:
 | `planet_radius` | no | m, 1..1e8 |
 | `system_address` | no | the journal's `SystemAddress` |
 | `body_id` | no | the journal's `BodyID`, 0..10000 |
-| `terrain` | no | `flat` or `hills` |
+| `terrain` | no | `flat`, `hills`, `rough` or another word, 1 to 10 letters a-z; else stored as none |
 | `mined_again_at` | no | ISO 8601 |
 | `commander` | for `import` | the spotter's name |
 
@@ -453,6 +453,8 @@ download them. Rules:
   `system_id`), `material`; a deposit points at their `id`. `amount`
   (`Depleted`, `Low`, `Medium`, `High`), `density` (`Low`, `Medium`, `High`)
   and `terrain` (`flat`, `hills`) are filled by `init`: look them up by name.
+  Another terrain (`rough`) has a row only once an upload brought it: insert it when
+  missing.
 - `system.name` and `body.name` are not unique: insert a row only when it is
   missing (`WHERE NOT EXISTS`, below).
 - `commander_id` is the spotter: add commanders first (admin page or
@@ -498,7 +500,7 @@ CREATE TABLE body     (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL,   -- 
 CREATE TABLE material (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE);
 CREATE TABLE amount   (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- Depleted, Low, Medium, High
 CREATE TABLE density  (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- Low, Medium, High
-CREATE TABLE terrain  (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- flat, hills
+CREATE TABLE terrain  (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- flat, hills; others with their first upload
 CREATE TABLE role     (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- user, admin
 CREATE TABLE import_state (id INTEGER PRIMARY KEY, name VARCHAR(10) NOT NULL UNIQUE);  -- pending, imported, rejected
 

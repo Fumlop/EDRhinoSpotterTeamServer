@@ -8,6 +8,7 @@ import datetime
 import logging
 import math
 import os
+import re
 import unicodedata
 import threading
 import time
@@ -168,6 +169,10 @@ MAX_ADDRESS = 2 ** 62
 # Largest body_id kept, as the plugin's rs_core/share.RANGES; else stored as None.
 MAX_BODY_ID = 10_000
 
+# Terrain words stored, known to this release or not (the plugin skips ones it does not know);
+# anything else is stored as None. 10: the column's length.
+TERRAIN_WORD = re.compile('[a-z]{1,10}')
+
 # Fresh new deposits per commander per 24 h; a batch with a fresh new one over it: 429.
 NEW_PER_DAY = deposits_config.get('NEW_PER_DAY', 250)
 
@@ -309,7 +314,7 @@ def clean_entry(entry):
 
     # Absent (plugin before 8.1.0): stored terrain kept.
     terrain = entry.get('terrain', KEEP)
-    if terrain is not KEEP and terrain not in deposits_orm.TERRAINS:
+    if terrain is not KEEP and not (isinstance(terrain, str) and TERRAIN_WORD.fullmatch(terrain)):
         terrain = None
 
     latest = _utc(datetime.datetime.now(datetime.timezone.utc)) + datetime.timedelta(days=1)
@@ -512,9 +517,11 @@ def store(session, commander, fields, now):
         deposit.density = density or deposit.density
         deposit.marked_time = fields['marked_at']
 
-        if fields['terrain'] is not KEEP:
-            deposit.terrain = deposits_util.lookup(session, deposits_orm.Terrain,
-                                                   fields['terrain'])
+        if fields['terrain'] is None:
+            deposit.terrain = None
+        elif fields['terrain'] is not KEEP:
+            deposit.terrain = deposits_util.get_or_add(session, deposits_orm.Terrain,
+                                                       fields['terrain'])
 
     if fields['planet_radius'] and (by_spotter or not deposit.planet_radius):
         deposit.planet_radius = fields['planet_radius']
