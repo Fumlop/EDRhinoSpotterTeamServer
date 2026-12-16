@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (2.1.0) without
+How to bring a running team server to the newest release (2.1.1) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -33,6 +33,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 
 | Release | Database change | Done by |
 |---|---|---|
+| 2.1.1 | none | - |
 | 2.1.0 | table `blacklist`; `db_version` = `2.1.0` | `upgrade` |
 | 2.0.1 | none | - |
 | 2.0.0 | tables `admin_login`, `admin_session`; `db_version` = `2.0.0` | `upgrade` |
@@ -171,8 +172,8 @@ Merged duplicates: 0 rows removed, 0 deposits, 0 given a rev
   printed (`Backup: backups/ed_deposits-<UTC time>.db`, or in `backups/` the
   newest file older than the update) over `ed_deposits.db`; put the old
   release's files back (unpack its zip from the releases page); start the
-  server. Not the newest file in `backups/`: the server backs up at every
-  start, so that one is already 1.5.0. Deposits uploaded after the update are
+  server. Not a newer file in `backups/`: the server backs up every
+  24 h (up to 2.1.0 also at every start), so that one is of the new version. Deposits uploaded after the update are
   lost on the server; RhinoSpotter sends a bookmark again only when it changes,
   or when the commander deletes `upload_data.json` (plugin docs/UPLOAD.md).
 - A release before 2.0.0 does not start on a 2.0.0 database ("run upgrade"): restore the backup as

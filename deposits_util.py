@@ -16,6 +16,7 @@ import secrets
 import sqlite3
 import sys
 import threading
+import time
 
 import sqlalchemy as sa
 
@@ -41,6 +42,29 @@ BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)
 
 ### FUNCTIONS ###
 
+def _copies():
+    """Paths of the db's copies in backups/ beside it, oldest first; [] without the folder."""
+    source = os.path.abspath(deposits_orm.DB_FILEPATH)
+    folder = os.path.join(os.path.dirname(source), 'backups')
+    stem = os.path.splitext(os.path.basename(source))[0]
+    if not os.path.isdir(folder):
+        return []
+
+    names = sorted(n for n in os.listdir(folder) if n.startswith(stem + '-') and n.endswith('.db'))
+
+    return [os.path.join(folder, name) for name in names]
+
+
+def backup_age():
+    """Seconds since the newest copy was written (file time), below 0 when that lies in the
+    future; None without a copy."""
+    copies = _copies()
+    if not copies:
+        return None
+
+    return time.time() - os.path.getmtime(copies[-1])
+
+
 def backup(keep=BACKUPS_KEPT):
     """Copy the db into backups/ beside it with the sqlite3 backup API (consistent while the
     server writes); the newest `keep` copies stay. Returns the copy's path.
@@ -57,19 +81,24 @@ def backup(keep=BACKUPS_KEPT):
     stamp = f'{datetime.datetime.now(datetime.timezone.utc):%Y%m%d-%H%M%S-%f}'
     target = os.path.join(folder, f'{stem}-{stamp}.db')
 
-    with contextlib.closing(sqlite3.connect(source)) as src, \
-            contextlib.closing(sqlite3.connect(target)) as dst:
-        src.backup(dst)
+    try:
+        with contextlib.closing(sqlite3.connect(source)) as src, \
+                contextlib.closing(sqlite3.connect(target)) as dst:
+            src.backup(dst)
+    except sqlite3.Error:
+        # An incomplete copy would count as the newest one in backup_age().
+        with contextlib.suppress(OSError):
+            os.remove(target)
+        raise
 
     os.chmod(target, 0o600)
 
-    copies = sorted(n for n in os.listdir(folder) if n.startswith(stem + '-') and n.endswith('.db'))
-    for name in copies[:-keep]:
+    for path in _copies()[:-keep]:
         try:
-            os.remove(os.path.join(folder, name))
+            os.remove(path)
         except OSError as exc:
             # Locked on Windows: the new copy is made, the old one stays.
-            print(f'backup: {name} not removed: {exc}', file=sys.stderr)
+            print(f'backup: {os.path.basename(path)} not removed: {exc}', file=sys.stderr)
 
     return target
 
