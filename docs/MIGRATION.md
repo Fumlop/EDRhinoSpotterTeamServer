@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (2.1.1) without
+How to bring a running team server to the newest release (2.1.2) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -33,6 +33,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 
 | Release | Database change | Done by |
 |---|---|---|
+| 2.1.2 | none; `terrain` gets a row per new word with its first upload | - |
 | 2.1.1 | none | - |
 | 2.1.0 | table `blacklist`; `db_version` = `2.1.0` | `upgrade` |
 | 2.0.1 | none | - |

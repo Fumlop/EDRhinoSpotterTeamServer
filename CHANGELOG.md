@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.2
+
+No database change. No change in the plugin.
+
+- Terrain: every word the plugin sends is stored and handed out, so *too rough to land* (RhinoSpotter 8.2.3) reaches the team, and later terrains need no server update. Before, all but `flat` and `hills` were stored as not set. A word is 1 to 10 letters a-z; anything else is still stored as not set.
+- A bookmark sent as too rough to land before this update keeps "not set" here until its spotter changes it once more. RhinoSpotter 8.2.2 and older get the bookmark, but not that terrain.
+- E2E: `terrain_e2e.py` (premise `terrain.md`) 10/10 with plugin 8.2.3 and 8.2.2. The other harnesses were not run for this release.
+
 ## 2.1.1
 
 No database change. No change in the plugin.

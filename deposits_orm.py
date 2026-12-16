@@ -339,7 +339,8 @@ ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
 # upgrade() copies and drops them.
 MOVED_COLUMNS = (('deposit', 'system_address'), ('deposit', 'terrain'), ('commander', 'role'))
 
-# The plugin's rs_core/cards.TERRAINS without None (EDRhinoSpotter).
+# Filled by init; another word gets its row with the first upload that has it
+# (deposits_server.TERRAIN_WORD).
 TERRAINS = ('flat', 'hills')
 
 # Commander.trial_until: upload only until the admin allows the download.

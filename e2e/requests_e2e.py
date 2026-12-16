@@ -252,9 +252,9 @@ def main():
     status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0)])
     check("19 spotter upload without a terrain key (plugin 8.0.0): terrain kept (same)",
           status == 200 and answer.get("same") == 1, answer.get("same"))
-    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, terrain="lava")])
+    status, answer = submit(keys["Alpha"], [deposit("A", 10.0, 20.0, terrain="Lava 1")])
     mine_all, _ = download(keys["Charlie"])
-    check("20 spotter sends an unknown terrain 'lava': stored as none, not refused",
+    check("20 spotter sends a terrain that is no plain word, 'Lava 1': stored as none, not refused",
           status == 200 and answer.get("changed") == 1 and mine_all.get(f"E2E Req {RUN} A", {}).get("terrain") is None,
           answer.get("changed"))
     flagged, _ = download(keys["Charlie"], 1, features=["deleted"])          # after 0: a full download, no deleted ones
