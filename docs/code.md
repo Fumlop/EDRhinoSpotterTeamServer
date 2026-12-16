@@ -77,7 +77,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_utc(moment)` | datetime -> naive UTC |
 | `_iso(moment)` | naive UTC datetime -> ISO text with `Z` |
 | `_name_of(row)` | `row.name` or None |
-| `_backups()` | thread: `backup()` at start and every `BACKUP_HOURS` |
+| `_first_backup_s()` | seconds from the start to the first backup: until the newest copy is `BACKUP_HOURS` old |
+| `_backups()` | thread: `backup()` after `_first_backup_s()`, then every `BACKUP_HOURS` |
 | `_update_check()` | thread: release check every `UPDATE_CHECK_DAYS` |
 | `_lifespan(app)` | uvicorn start/stop: log files, `server.pid`, threads, admin UI |
 
@@ -115,6 +116,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `blacklisted_systems(session, entry_id)` | ids of the system rows the blacklist hides, by name (any case) or address; the one filter of every download |
 | `top_rev(session)` | highest `rev`, 0 for none |
 | `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
+| `_copies()` | the db's copies in `backups/`, oldest first |
+| `backup_age()` | seconds since the newest copy was written; None without one |
 | `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep` |
 
 

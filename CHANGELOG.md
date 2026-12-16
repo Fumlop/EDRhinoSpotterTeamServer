@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.1
+
+No database change. No change in the plugin.
+
+- Backups: a server start makes one only when the newest copy is 24 h old (`BACKUP_HOURS`) or there is none. Before, every start made one: an update left two copies a second apart, and restarts pushed older ones out of the 14 kept.
+- A failed backup leaves no incomplete file in `backups/`.
+- E2E: `backup_e2e.py` (premise `backup.md`) 8/8. The other harnesses were not run for this release.
+
 ## 2.1.0
 
 Database: new table `blacklist`, `db_version` 2.1.0 (`upgrade`, run by `update` and `install`). No change in the plugin.

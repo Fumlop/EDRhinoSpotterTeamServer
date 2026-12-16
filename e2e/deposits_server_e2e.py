@@ -1881,7 +1881,8 @@ def main():
     check("21 no offset = UTC: +20 h kept, +30 h skipped; +30 h written as +14:00 (= +16 h UTC) kept",
           r.status_code == 200 and r.json().get("new") == 2 and r.json().get("skipped") == 1, r.text[:120])
     made = sorted(os.listdir(backup_dir))
-    check("21 server start made a backup in backups/", len(made) >= 2 and "backup: " in server_log(), str(made[-1:]))
+    # Server start: no second copy beside upgrade's; e2e/backup_e2e.py.
+    check("21 a backup in backups/", len(made) >= 1, str(made[-1:]))
     for _ in range(15):
         cli("backup", env=env)
     kept = os.listdir(backup_dir)

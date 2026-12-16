@@ -228,9 +228,10 @@ Between the two machines it is plain http: let the firewall of the team server a
 
 ## Backups
 
-The server copies the database into `backups/` at start and every 24 h and
-keeps the newest 14. Each copy holds every access key, and the authenticator keys and password
-hashes of further admins: keep `backups/` private.
+The server copies the database into `backups/` every 24 h, also counted over a
+restart, and keeps the newest 14; an update makes one more before it. Each copy
+holds every access key, and the authenticator keys and password hashes of
+further admins: keep `backups/` private.
 
 **To restore:** stop the server, copy one file from `backups/` over
 `ed_deposits.db`, start the server.

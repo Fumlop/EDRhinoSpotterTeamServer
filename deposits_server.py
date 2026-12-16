@@ -44,9 +44,24 @@ deposits_orm.Declarative_Base.metadata.create_all(deposits_orm.engine)
 BACKUP_HOURS = deposits_config.get('BACKUP_HOURS', 24)
 
 
+def _first_backup_s():
+    """Seconds from the server start to its first backup: until the newest copy is
+    BACKUP_HOURS h old. 0 without a copy, or with one dated in the future."""
+    age = deposits_util.backup_age()
+    if age is None or age < 0:
+        return 0
+
+    return max(0, BACKUP_HOURS * 3600 - age)
+
+
 def _backups():
-    """deposits_util.backup() at start and every BACKUP_HOURS h;
-    after a failure the next try is in 1 h."""
+    """deposits_util.backup() once the newest copy is BACKUP_HOURS h old, then every
+    BACKUP_HOURS h; after a failure the next try is in 1 h."""
+    try:
+        time.sleep(_first_backup_s())
+    except OSError:
+        logger.exception('age of the newest backup not read, backup now')
+
     while True:
         try:
             logger.info(f'backup: {os.path.basename(deposits_util.backup())}')
