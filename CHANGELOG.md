@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.3
+
+Database: deposits stored with more than 6 rigs get 6 (`upgrade`, run by `update` and `install`). No change in the plugin.
+
+- Rigs: a deposit sent with 7 to 99 rigs is stored as 6, from the plugin, a JSON upload and `import`. A spot fits 6; higher counts were measured (Rhino Atlas import) or counted by single players. Over 99 still refuses the entry. A spotter sending the same high count again changes nothing (no new rev); lowering it is stored as before.
+- `upgrade` caps deposits stored before with more than 6, each with a new rev, so plugins download the 6. The server does not start on a database that still has them and names `upgrade`.
+- A plugin that downloaded a higher count before keeps it until RhinoSpotter 8.2.4, which stores at most 6.
+- E2E: `rigs_e2e.py` (premise `rigs.md`) 10/10 with plugin 8.2.3, control on 2.1.2. `deposits_server_e2e.py` 272/272; checks 26 and 34 now expect 6 where they send 7.
+
 ## 2.1.2
 
 No database change. No change in the plugin.

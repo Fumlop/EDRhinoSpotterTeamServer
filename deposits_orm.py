@@ -349,6 +349,10 @@ TRIAL_OPEN = datetime.datetime(9999, 12, 31)
 # admin: may get a login for the admin page (AdminLogin); upload and download are the same for both.
 ROLES = ('user', 'admin')
 
+# Rigs stored at most (2.1.3): a spot fits 6; more were counted or measured, not placed. Uploads
+# store 7..99 as this (deposits_server.clean_entry); upgrade caps rows stored before.
+MAX_RIGS = 6
+
 LOOKUPS = ((Amount, ('Depleted', 'Low', 'Medium', 'High')),
            (Density, ('Low', 'Medium', 'High')),
            (ImportState, ('pending', 'imported', 'rejected')),
@@ -424,6 +428,11 @@ def pending_upgrade():
     for table, column in MOVED_COLUMNS:
         if column in {c['name'] for c in inspector.get_columns(table)}:
             todo.append(f'move {table}.{column}')
+
+    over = sqlalchemy.text('SELECT count(*) FROM deposit WHERE rigs > :top')
+    with engine.connect() as conn:
+        if conn.execute(over, {'top': MAX_RIGS}).scalar():
+            todo.append(f'rigs over {MAX_RIGS} stored as {MAX_RIGS}')
 
     version = db_version(engine)
     if version != DB_VERSION:

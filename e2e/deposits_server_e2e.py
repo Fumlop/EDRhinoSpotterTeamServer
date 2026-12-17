@@ -1071,18 +1071,18 @@ def deposits_filter_checks(first_env, admin_port):
             r'<b class="(\w*)">(\d)</b></td><td class="mono">(?:<span class="medal (\w+)" title="\d rigs">)?(\d)', text))
 
     line, found_rows = medal_page()
-    check("34 medals: system and location of their best spot neither depleted nor deleted; own one on each such spot; 3 rigs none, 7 gold",
-          line == ("gold", "7") and found_rows == sorted([("bronze", "1", "bronze", "4"), ("bronze", "1", "", "6"), ("silver", "2", "silver", "5"),
-                                                          ("silver", "2", "", "7"), ("gold", "3", "gold", "7"), ("", "4", "", "3")])
+    check("34 medals: system and location of their best spot neither depleted nor deleted; own one on each such spot; 3 rigs none, 7 sent stored 6 (2.1.3), gold",
+          line == ("gold", "6") and found_rows == sorted([("bronze", "1", "bronze", "4"), ("bronze", "1", "", "6"), ("silver", "2", "silver", "5"),
+                                                          ("silver", "2", "", "6"), ("gold", "3", "gold", "6"), ("", "4", "", "3")])
           and "medal" not in re.search(r"<summary><b>Plain</b>.*?</summary>", found()[1])[0], f"{line}, {found_rows}")
     narrow = [medal_page(medal="bronze"), medal_page(state="deleted"), medal_page(since=day(-1))]
     check("34 medals do not follow the filter: bronze only, deleted only: the system stays gold, location 2 silver",
-          narrow == [(("gold", "7"), [("bronze", "1", "bronze", "4")]), (("gold", "7"), [("silver", "2", "", "7")]), (None, [])], narrow)
+          narrow == [(("gold", "6"), [("bronze", "1", "bronze", "4")]), (("gold", "6"), [("silver", "2", "", "6")]), (None, [])], narrow)
     check("34 column Lat, Lon with 4 decimals", "<th>Lat, Lon</th>" in plain and '<td class="mono">1.0000, 5.0000</td>' in plain)
     by_medal = {m: sorted(r[3] for r in medal_page(medal=m)[1]) for m in ("gold", "silver", "bronze", "tin")}
     by_medal["gold active"] = sorted(r[3] for r in medal_page(medal="gold", state="active")[1])
     check("34 filter gold, silver, bronze; with the state; another word: all",
-          by_medal == {"gold": ["6", "7", "7"], "silver": ["5"], "bronze": ["4"], "tin": ["3", "4", "5", "6", "7", "7"], "gold active": ["7"]}, by_medal)
+          by_medal == {"gold": ["6", "6", "6"], "silver": ["5"], "bronze": ["4"], "tin": ["3", "4", "5", "6", "6", "6"], "gold active": ["6"]}, by_medal)
     # 2,000,000 m radius: 1 degree of latitude = 34,906.585 m.
     made = {m: requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
         spot(50, f"Near {m}"), {**spot(50, f"Near {m}"), "latitude": 50.0 + m / 34906.585}]}).json()["new"] for m in (119, 121)}
@@ -2456,8 +2456,8 @@ def main():
     with sqlite3.connect(first_db) as conn:
         live_rigs = conn.execute("SELECT d.rigs FROM deposit d JOIN body b ON b.id=d.body_id WHERE b.name='E2E Near'"
                                  " AND d.deleted_time IS NULL").fetchall()
-    check("26 live deposit wins over a nearer deleted one: the upload changes the live row",
-          near_live.get("new") == 1 and near_upd.get("changed") == 1 and live_rigs == [(7,)], f"{near_live} {near_upd} {live_rigs}")
+    check("26 live deposit wins over a nearer deleted one: the upload changes the live row (7 rigs sent, stored 6)",
+          near_live.get("new") == 1 and near_upd.get("changed") == 1 and live_rigs == [(6,)], f"{near_live} {near_upd} {live_rigs}")
     pages = requests.get(admin + "/", auth=auth, timeout=5).text + requests.get(admin + "/commanders", auth=auth, timeout=5).text + requests.get(admin + "/deposits", auth=auth, timeout=5).text
     check("26 admin pages never show the admin password", password not in pages)
     with sqlite3.connect(first_db) as conn:
