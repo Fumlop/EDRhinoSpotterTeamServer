@@ -327,6 +327,8 @@ def upgrade():
             row.rev = rev
             rev += 1
 
+        capped = _cap_rigs(session)
+
         # 1.6.0 only, removed in a later release: dedupe once per db, after the radius fill.
         if session.get(deposits_orm.Setting, DEDUPE_DONE) is None:
             lines = _dedupe(session, now, apply=True)
@@ -337,8 +339,27 @@ def upgrade():
 
     print(f'Merged duplicates: {removed} rows removed, {len(rows) - removed} deposits, '
           f'{len(unnumbered)} given a rev')
+    if capped:
+        print(f'Rigs over {deposits_orm.MAX_RIGS} stored as {deposits_orm.MAX_RIGS}: '
+              f'{capped} deposits, each a new rev')
     if lines:
         print(f'{lines[-1]}, once (setting {DEDUPE_DONE}); list: {_dedupe_log(lines, now)}')
+
+
+def _cap_rigs(session):
+    """2.1.3: deposits with more than MAX_RIGS rigs (stored before 2.1.3) get MAX_RIGS and a new
+    rev each, so plugins download them. Returns how many; 0 on every later upgrade."""
+    Deposit = deposits_orm.Deposit
+    statement = (sa.select(Deposit).where(Deposit.rigs > deposits_orm.MAX_RIGS)
+                 .order_by(Deposit.id))
+    rows = session.scalars(statement).all()
+
+    rev = deposits_util.next_rev(session)
+    for offset, row in enumerate(rows):
+        row.rigs = deposits_orm.MAX_RIGS
+        row.rev = rev + offset
+
+    return len(rows)
 
 
 def add(name, role='user'):

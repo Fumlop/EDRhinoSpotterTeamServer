@@ -427,7 +427,7 @@ Each entry:
 | `system`, `body` | yes | names, up to 64 characters |
 | `material` | yes | a surface material as RhinoSpotter spells it: `Monazite`, `Low Temp Diamonds`, ... (`MATERIALS` in `deposits_server.py`) |
 | `location` | yes | location number on the body, 0..999 |
-| `rigs` | yes | 0..99 |
+| `rigs` | yes | 0..99; 7 and more stored as 6 (2.1.3) |
 | `latitude`, `longitude` | yes | degrees, -90..90 and -180..180 |
 | `amount` | yes | `Low`, `Medium`, `High`, `Depleted` or null |
 | `density` | yes | `Low`, `Medium`, `High` or null |

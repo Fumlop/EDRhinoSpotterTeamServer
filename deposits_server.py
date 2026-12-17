@@ -327,7 +327,7 @@ def clean_entry(entry):
         'body': entry['body'].strip(),
         'material': entry['material'].strip(),
         'location': entry['location'],
-        'rigs': entry['rigs'],
+        'rigs': None if entry['rigs'] is None else min(entry['rigs'], deposits_orm.MAX_RIGS),
         'latitude': float(entry['latitude']),
         'longitude': float(entry['longitude']),
         'planet_radius': radius,

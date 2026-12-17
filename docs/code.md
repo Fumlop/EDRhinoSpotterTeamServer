@@ -38,7 +38,7 @@ answer with `changes` (download).
 | `create_tables()` | drop and create every table, fill the `LOOKUPS` tables, write `db_version` |
 | `create_if_empty()` | `create_tables()` when the db file has no tables; True when it did |
 | `missing_columns(bind)` | entries of `ADDED_COLUMNS` the db does not have yet (`upgrade` adds them) |
-| `pending_upgrade()` | what `upgrade` still has to do, one text each; empty when the db is current (server start refuses otherwise) |
+| `pending_upgrade()` | what `upgrade` still has to do, one text each, deposits over `MAX_RIGS` rigs included; empty when the db is current (server start refuses otherwise) |
 | `db_version(bind)` | `setting` `db_version`, or None (db from before 1.5.0) |
 | `_restrict(target)` | nullable foreign key column, ON DELETE RESTRICT |
 
@@ -59,7 +59,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
 | `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |
 | `_store_entries(...)` | `clean_entry` + `store` for each entry; returns the number of fresh new ones |
-| `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on) |
+| `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on); rigs over `MAX_RIGS` stored as `MAX_RIGS` |
 | `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
 | `lift_old_marks(now)`, `_returns()` | at start and every hour: Depleted marks of `RETURN_DAYS` (40 d, as the plugin's `yields.RETURN_DAYS`) or more taken off, each with a new `rev`; takes `WRITE_LOCK` |
 | `_clear_depleted(deposit)` | active, without time and name of the mark; amount `Depleted` becomes empty |
@@ -247,7 +247,7 @@ authenticator keys in clear, passwords as scrypt hashes, links as sha256.
 |---|---|
 | `main(argv)` | parse the command and run it |
 | `init(force)` | create the tables; refuses an existing db without `--force` |
-| `upgrade()` | refuses while the server runs; backup, `_migrate` in one transaction, merge duplicate rows without `rev`, number them, `dedupe` once (`dedupe_done`, 1.6.0 only) |
+| `upgrade()` | refuses while the server runs; backup, `_migrate` in one transaction, merge duplicate rows without `rev`, number them, cap rigs over `MAX_RIGS` with a new rev each (`_cap_rigs`, 2.1.3), `dedupe` once (`dedupe_done`, 1.6.0 only) |
 | `_migrate(conn)` | new tables and lookups, new columns, system and body rebuilt, `MOVED_COLUMNS` copied and dropped, `planet_radius` filled per body, `db_version` |
 | `_rebuild(conn, model, copied)` | recreate a table as the ORM defines it, ids kept |
 | `_insert_id(conn, statement, values)` | run an INSERT, return the new id |
