@@ -42,6 +42,11 @@ PORT = deposits_config.get('ADMIN_PORT', 9001)
 # What commanders enter as Server URL; shown behind a key link.
 TEAM_URL = deposits_config.get('TEAM_URL', '')
 
+# Key links open at the team server, never at the address of the admin page. '': no links.
+KEY_LINK_BASE = ''
+if TEAM_URL.startswith(('https://', 'http://')):
+    KEY_LINK_BASE = TEAM_URL.rstrip('/').removesuffix('/submit')
+
 # Bytes of a form; the longest is a commander name.
 MAX_FORM = 16 * 1024
 
@@ -63,6 +68,9 @@ TRIAL_DAYS = (3, 7, 14, 30, 90)
 
 logger = logging.getLogger('deposits_server')
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+# Served by deposits_server: the pages behind a key link.
+key_pages = fastapi.APIRouter()
 
 # Who sends the request, set by guard: '' main login, else the commander's name.
 _admin = contextvars.ContextVar('admin')
@@ -88,6 +96,13 @@ def _script_hash(script):
     return f"'sha256-{base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()}'"
 
 
+# Commanders page: the role and the Blacklist-System box are sent as soon as they change.
+CREW_JS = """
+document.currentScript.previousElementSibling.addEventListener('change', event => {
+  if (event.target.matches('.auto')) event.target.form.submit();
+});
+"""
+
 # Referrer-Policy: no-referrer makes browsers send Origin: null on POST.
 HEADERS = {
     'X-Frame-Options': 'DENY',
@@ -95,7 +110,8 @@ HEADERS = {
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin',
     'Content-Security-Policy': ("default-src 'none'; style-src 'unsafe-inline'; "
-                                f"script-src {_script_hash(COPY_JS)} {_script_hash(OPEN_JS)}; "
+                                f"script-src {_script_hash(COPY_JS)} {_script_hash(OPEN_JS)} "
+                                f"{_script_hash(CREW_JS)}; "
                                 "form-action 'self'; frame-ancestors 'none'"),
 }
 
@@ -140,9 +156,19 @@ section { display: flex; flex-direction: column; gap: 12px; }
 .dim { color: var(--dim); }
 .bad { color: var(--bad); font-weight: 600; } .warn { color: var(--accent); font-weight: 600; }
 .clip { overflow-wrap: anywhere; }
-.crew { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
-.crew .head { display: flex; align-items: center; gap: 8px; }
-.crew .head b { font-size: 16px; overflow-wrap: anywhere; }
+.crew { overflow-x: auto; padding: 8px 16px; }
+.crew input[type=checkbox] { display: block; width: 18px; height: 18px; min-height: 0; margin: 0;
+  accent-color: var(--accent); }
+.who { min-width: 200px; } .who b { overflow-wrap: anywhere; }
+.who summary { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer;
+  list-style: none; }
+.who summary::-webkit-details-marker { display: none; }
+.who summary::before { content: "\\25B8"; font-family: var(--mono); color: var(--dim); }
+.who[open] summary::before { content: "\\25BE"; color: var(--accent); }
+.who .badge { margin: 0; white-space: nowrap; }
+.fold { display: none; } tr:has(.who[open]) + .fold { display: table-row; }
+tr:has(.who[open]) td { border-bottom: 0; }
+.fold td { padding: 0 0 16px 18px; } .fold td > * + * { margin-top: 8px; }
 .badge { margin-left: auto; font-size: 11px; font-weight: 600; padding: 2px 8px;
   letter-spacing: .06em; background: var(--okbg); color: var(--ok); }
 .badge.off { background: var(--warnbg); color: var(--accent); }
@@ -154,9 +180,6 @@ button:hover { border-color: var(--soft); color: var(--text); }
 button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent);
   font-weight: 600; }
 input[type=file] { padding: 6px 10px; }
-.inline { display: inline; }
-button.link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit;
-  text-decoration: underline; }
 button.ghost { color: var(--accent); border-color: var(--accent); }
 button.danger { color: var(--bad); border-color: var(--badedge); }
 input, select { font: 14px "Segoe UI", system-ui, sans-serif; min-height: 36px; padding: 0 10px;
@@ -356,7 +379,7 @@ def _refusal(request, upload):
 @app.middleware('http')
 async def guard(request, call_next):
     """Proxy rules, form size, same-origin POSTs, session, security headers on every answer.
-    Without a session only /login and one-time links (login, access key, database upload).
+    Without a session only /login and one-time links (login, database upload).
     Details: docs/code.md#deposits_admin
     """
     upload = _is_upload(request)
@@ -364,7 +387,7 @@ async def guard(request, call_next):
 
     # Not request.url.path: that one is parsed from the Host header, too.
     path = request.scope['path']
-    links = ('/invite/', '/key/', '/migrate/')
+    links = ('/invite/', '/migrate/')
     is_open = path in ('/login', '/login/code') or path.startswith(links)
     who = None
 
@@ -504,81 +527,104 @@ def _login_state(login, now):
     return f'one-time link open until {_when(login.invite_until)}'
 
 
-def _commander_card(c, spotted, now, login, link_end, here_only):
-    """One commander card on the commanders page: badge, role, actions. `link_end`: end of a key
-    link nobody opened yet, or None. `here_only`: admin page open on this PC only (_hand_over)."""
-    on = c.active
-    trial = deposits_util.on_trial(c, now)
-
-    if not on:
-        badge = ('DISABLED', ' off')
+def _badge(c, link_end, now):
+    """State beside the name; '' for a commander who is simply active."""
+    if not c.active:
+        text, look = 'DISABLED', 'off'
     elif link_end:
-        badge = ('LINK NOT OPENED' if now <= link_end else 'LINK EXPIRED', ' off')
-    elif trial:
-        badge = ('TRIAL', ' trial')
+        text, look = ('LINK NOT OPENED' if now <= link_end else 'LINK EXPIRED'), 'off'
+    elif deposits_util.on_trial(c, now):
+        text, look = 'TRIAL', 'trial'
     else:
-        badge = ('ACTIVE', '')
+        return ''
 
-    until = ''
-    allow = ''
-    if trial:
+    return f'<span class="badge {look}">{text}</span>'
+
+
+def _commander_row(c, spotted, now, login, link_end):
+    """Two table rows of one commander on the commanders page: the columns, and the details that
+    show while the name is unfolded (STYLE .fold). `link_end`: end of a key link nobody opened
+    yet, or None."""
+    name = _e(c.name)
+    main = _admin.get() == ''
+
+    # Only the main login changes admins and roles.
+    may_change = main or c.role.name != 'admin'
+
+    role = _e(c.role.name)
+    if main:
+        options = _options(c.role.name, [(r, r) for r in deposits_orm.ROLES])
+        role = (f'<form method="post" action="/commanders/{c.id}/role">'
+                f'<select class="auto" name="role" autocomplete="off" aria-label="Role of {name}">'
+                f'{options}</select></form>')
+
+    ticked = ' checked' if c.gets_blacklisted else ''
+    box = (f'<input type="checkbox" class="auto" name="on" value="1" autocomplete="off" '
+           f'aria-label="Blacklisted systems for {name}"{ticked}')
+    blacklist = f'{box} disabled>'
+    if may_change:
+        blacklist = (f'<form method="post" action="/commanders/{c.id}/blacklist">{box}>'
+                     f'</form>')
+
+    key = ''
+    if may_change and c.active:
+        key = (f'<form method="post" action="/commanders/{c.id}/key">'
+               f'<button>New key</button></form>')
+
+    added = f'{c.added_time:%Y-%m-%d}' if c.added_time else '-'
+    details = _commander_details(c, spotted, now, login, link_end)
+
+    return (f'<tr><td><details class="who"><summary><b>{name}</b>{_badge(c, link_end, now)}'
+            f'</summary></details></td><td class="mono">{added}</td><td>{role}</td>'
+            f'<td>{blacklist}</td><td>{key}</td></tr>'
+            f'<tr class="fold"><td colspan="5">{details}</td></tr>')
+
+
+def _commander_details(c, spotted, now, login, link_end):
+    """What the unfolded name shows: deposits spotted, trial, key link, admin login, buttons."""
+    main = _admin.get() == ''
+    is_admin = c.role.name == 'admin'
+    lines = []
+    buttons = []
+
+    if link_end and now <= link_end:
+        hours = math.ceil((link_end - now).total_seconds() / 3600)
+        lines.append(f'<div class="dim">one-time link valid for {hours} h</div>')
+
+    if deposits_util.on_trial(c, now):
         left = ''
         if c.trial_until != deposits_orm.TRIAL_OPEN:
             days = math.ceil((c.trial_until - now).total_seconds() / 86400)
             left = f' ({days} d left)'
 
-        until = (f'<div class="warn">Upload only; team download '
-                 f'{deposits_util.trial_end(c.trial_until)}{left}</div>')
-        allow = (f'<form method="post" action="/commanders/{c.id}/trial">'
-                 f'<button class="ghost">Allow download now</button></form>')
+        lines.append(f'<div class="warn">Upload only; team download '
+                     f'{deposits_util.trial_end(c.trial_until)}{left}</div>')
+        buttons.append(f'<form method="post" action="/commanders/{c.id}/trial">'
+                       f'<button class="ghost">Allow download now</button></form>')
 
-    is_admin = c.role.name == 'admin'
-    other_role = 'user' if is_admin else 'admin'
-    role_button = 'Make user' if is_admin else 'Make admin'
-    main = _admin.get() == ''
-    state = f'<div class="dim">{_login_state(login, now)}</div>' if is_admin else ''
+    if is_admin:
+        lines.append(f'<div class="dim">{_login_state(login, now)}</div>')
 
-    waiting = ''
-    if link_end and now <= link_end:
-        hours = math.ceil((link_end - now).total_seconds() / 3600)
-        waiting = f'<div class="dim">one-time link valid for {hours} h</div>'
+    if main and is_admin and c.active:
+        buttons.append(f'<form method="post" action="/commanders/{c.id}/invite">'
+                       f'<button class="ghost">{"New login link" if login else "Login link"}'
+                       f'</button></form>')
 
-    link = ''
-    if main and is_admin and on:
-        link = (f'<form method="post" action="/commanders/{c.id}/invite"><button class="ghost">'
-                f'{"New login link" if login else "Login link"}</button></form>')
-
-    role = (f'<form method="post" action="/commanders/{c.id}/role">'
-            f'<input type="hidden" name="role" value="{other_role}">'
-            f'<button>{role_button}</button></form>')
-
-    # Only the main login changes admins and roles, and sees admins' keys.
-    change = ''
-    key = ''
-    key_link = ''
     if main or not is_admin:
-        if here_only:
-            key = (f'key <code>{_e(c.access_key[:4])}...</code> <form class="inline" method="post" '
-                   f'action="/commanders/{c.id}/key"><button class="link">show</button></form> · ')
-        elif link_end and on:
-            key_link = (f'<form method="post" action="/commanders/{c.id}/link">'
-                        f'<button class="ghost">New link</button></form>')
-        elif on:
-            key_link = (f'<form method="post" action="/commanders/{c.id}/key">'
-                        f'<button>New key link...</button></form>')
+        if link_end and c.active and KEY_LINK_BASE:
+            buttons.append(f'<form method="post" action="/commanders/{c.id}/link">'
+                           f'<button class="ghost">New link</button></form>')
 
-        change = (f'<form method="post" action="/commanders/{c.id}/active">'
-                  f'<input type="hidden" name="active" value="{0 if on else 1}">'
-                  f'<button>{"Disable" if on else "Enable"}</button></form>'
-                  f'{role if main else ""}'
-                  + _confirm(f'/commanders/{c.id}/delete', 'Delete...', c.name, 'Delete'))
+        buttons.append(f'<form method="post" action="/commanders/{c.id}/active">'
+                       f'<input type="hidden" name="active" value="{0 if c.active else 1}">'
+                       f'<button>{"Disable" if c.active else "Enable"}</button></form>')
+        buttons.append(_confirm(f'/commanders/{c.id}/delete', 'Delete...', c.name, 'Delete'))
+
     deposits_link = f'/deposits?commander={urllib.parse.quote(c.name)}'
 
-    return (f'<div class="card"><div class="head"><b>{_e(c.name)}</b>'
-            f'<span class="badge{badge[1]}">{badge[0]}</span></div>'
-            f'<div class="mono dim">{key}{_e(c.role.name)} · '
-            f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>{waiting}{until}'
-            f'{state}<div class="acts">{allow}{link}{key_link}{change}</div></div>')
+    return (f'<div class="mono dim">{"active" if c.active else "disabled"} · '
+            f'<a href="{deposits_link}">{spotted.get(c.id, 0)} spotted</a></div>'
+            f'{"".join(lines)}<div class="acts">{"".join(buttons)}</div>')
 
 
 def _home_counts(session):
@@ -870,10 +916,14 @@ def _role_filter(commanders, waiting, role):
     return f'<div class="filter" aria-label="Show">{"".join(links)}</div>'
 
 
-def _invite_box(here_only, name='', error=''):
+def _invite_box(name='', error=''):
     """The form for a new commander; `name` and `error` after a refused one."""
     trial_options = ''.join(f'<option value="{d}">after {d} days</option>' for d in TRIAL_DAYS)
-    button = 'Add and show key' if here_only else 'Create one-time link'
+    button, hint = 'Create one-time link', ''
+    if not KEY_LINK_BASE:
+        button = 'Add and show key'
+        hint = ('<p class="dim">For one-time links instead of keys set TEAM_URL in .env to the '
+                'address your commanders enter.</p>')
     if error:
         error = f'<p class="bad">{_e(error)}</p>'
 
@@ -887,10 +937,10 @@ def _invite_box(here_only, name='', error=''):
 <label><input type="radio" name="rights" value="trial"><b>Trial: upload only</b>
 <span>Receives the team's spots later. <select name="trial" aria-label="Team's spots">
 {trial_options}<option value="open">when I allow it</option></select></span></label></fieldset>
-<button class="primary">{button}</button></form>"""
+<button class="primary">{button}</button>{hint}</form>"""
 
 
-def _crew_page(here_only, box, role=''):
+def _crew_page(box, role=''):
     """The commanders page with `box` on top of the list."""
     with deposits_orm.SessionFactory() as session:
         commanders, gone, spotted = _crew(session)
@@ -904,47 +954,47 @@ def _crew_page(here_only, box, role=''):
 
     listed = [c for c in commanders
               if role in ('', c.role.name) or (role == 'waiting' and c.id in waiting)]
-    cards = ''.join(_commander_card(c, spotted, now, logins.get(c.id), links.get(c.id), here_only)
-                    for c in listed)
-    if not cards:
-        none = {'admin': 'No admins yet: Make admin on a card.',
+    rows = ''.join(_commander_row(c, spotted, now, logins.get(c.id), links.get(c.id))
+                   for c in listed)
+    table = (f'<div class="panel crew"><table><tr><th>Name</th><th>Added</th><th>Role</th>'
+             f'<th>Blacklist-System</th><th>Key</th></tr>{rows}</table></div>'
+             f'<script>{CREW_JS}</script>')
+    if not rows:
+        none = {'admin': 'No admins yet: set a role in the list.',
                 'waiting': 'Every link was opened.'}.get(role, 'None yet: invite one above.')
-        cards = f'<p class="dim">{none}</p>'
+        table = f'<p class="dim">{none}</p>'
     gone_text = f' · {gone} deleted' if gone else ''
 
     return _page('Commanders', f"""{box}
 <p class="dim">{active} active · {len(commanders) - active} disabled{gone_text}</p>
 {_role_filter(commanders, waiting, role)}
-<div class="cards crew">{cards}</div>""", '/commanders')
+{table}""", '/commanders')
 
 
 @app.get('/commanders')
-def commanders_page(request: fastapi.Request, role: str = ''):
+def commanders_page(role: str = ''):
     role = role if role in ('admin', 'user', 'waiting') else ''
-    here_only = _here_only(request)
 
-    return _crew_page(here_only, _invite_box(here_only), role)
+    return _crew_page(_invite_box(), role)
 
 
-def _hand_over(request, session, commander, note=''):
-    """Box with a new one-time link to the access key. With the admin page open on this PC only
-    (_here_only) nobody else could open one: the key itself. The caller commits."""
+def _hand_over(session, commander, note=''):
+    """Box with a new one-time link to the access key, at the team server's address; without
+    TEAM_URL that is not known: the key itself. The caller commits."""
     name = _e(commander.name)
     another = '<p><a href="/commanders">Invite another</a></p></section>'
 
-    if _here_only(request):
+    if not KEY_LINK_BASE:
         deposits_util.drop_key_link(session, commander)
         return f"""<section class="box hot"><h2>Access key of {name}</h2>{note}
 <p>Send it to them privately; it goes into RhinoSpotter's Settings, Access Key.</p>
 {_copy(commander.access_key)}{another}"""
 
     token = deposits_util.make_key_link(session, commander, _now())
-    address, _ = _link(request, f'/key/{token}')
-    shows = 'their access key and the server URL' if TEAM_URL else 'their access key'
 
     return f"""<section class="box hot"><h2>Link for {name}</h2>{note}
-<p>Send it to them. It opens a page with {shows}.</p>
-{_copy(address)}
+<p>Send it to them. It opens a page with their access key and the server URL.</p>
+{_copy(f'{KEY_LINK_BASE}/key/{token}')}
 {_once(commander.name, f' If you open it, it is used up. Valid for {deposits_util.KEY_LINK_H} '
        'hours, shown only now.')}{another}"""
 
@@ -964,13 +1014,12 @@ def _trial_until(trial):
 
 
 @app.post('/commanders')
-def add_commander(request: fastapi.Request, name: str = fastapi.Form(''),
-                  trial: str = fastapi.Form(''), rights: str = fastapi.Form('')):
-    here_only = _here_only(request)
+def add_commander(name: str = fastapi.Form(''), trial: str = fastapi.Form(''),
+                  rights: str = fastapi.Form('')):
     name = name.strip()
     if not _name_ok(name):
         error = f'Name: 1 to {MAX_NAME} characters, no control characters.'
-        return _crew_page(here_only, _invite_box(here_only, name[:MAX_NAME], error))
+        return _crew_page(_invite_box(name[:MAX_NAME], error))
 
     # The form sends the trial's date with Full member, too.
     if rights not in ('', 'full', 'trial') or (rights == 'trial' and not trial):
@@ -987,14 +1036,14 @@ def add_commander(request: fastapi.Request, name: str = fastapi.Form(''),
             commander = deposits_util.add_commander(session, name, trial_until=until)
         except ValueError:
             error = f'{name} exists already.'
-            return _crew_page(here_only, _invite_box(here_only, name, error))
+            return _crew_page(_invite_box(name, error))
 
-        box = _hand_over(request, session, commander, note)
+        box = _hand_over(session, commander, note)
         session.commit()
 
     _log(f'commander {name!r} added{", upload only for now" if until else ""}')
 
-    return _crew_page(here_only, box)
+    return _crew_page(box)
 
 
 def _copy(text):
@@ -1031,97 +1080,120 @@ def set_active(commander_id: int, active: int = fastapi.Form(...)):
     return _back('/commanders')
 
 
-# POST: the key stays out of the browser history and of links from other sites.
 @app.post('/commanders/{commander_id}/key')
-def show_key(request: fastapi.Request, commander_id: int):
-    here_only = _here_only(request)
+def ask_new_key(commander_id: int):
+    """The question before new_key; shows no key."""
     with deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
     name = _e(commander.name)
-    title, shown = f'New key for {commander.name}', ''
-    if here_only:
-        _log(f'access key of commander {commander.name!r} shown')
-        title = f'Key of {commander.name}'
-        shown = (f"<p>Send it to {name} privately; it goes into RhinoSpotter's Settings, "
-                 f'Access Key:</p>{_copy(commander.access_key)}')
 
-    return _page(title, f"""{shown}
-<p>Key lost, or seen by someone else? Make a new one.</p>
-<details class="del"><summary>New key...</summary>
-<form method="post" action="/commanders/{commander_id}/new-key">
+    return _page(f'New key for {commander.name}', f"""
+<form method="post" action="/commanders/{commander_id}/new-key" class="box">
 <input type="hidden" name="old" value="{commander.access_key[:8]}">
 <p class="warn">The key {name} has now stops working at once. They upload and receive nothing
 until the new one is in their RhinoSpotter.</p>
-<button class="danger">Replace the key</button></form></details>
+<button class="danger">Replace the key</button></form>
 <p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
+
+
+@app.post('/commanders/{commander_id}/blacklist')
+def set_blacklisted(commander_id: int, on: int = fastapi.Form(0)):
+    """Whether this commander downloads deposits in blacklisted systems, too. Ticked: those get a
+    new rev each, a plugin past the old one would never ask for them. Not ticked any more: their
+    plugin keeps what it has."""
+    count = 0
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        commander = _live_commander(session, commander_id)
+        _may_change(commander)
+
+        if on and not commander.gets_blacklisted:
+            count = _send_again(session, deposits_util.blacklisted_systems(session))
+        commander.gets_blacklisted = bool(on)
+        session.commit()
+
+    _log(f'commander {commander.name!r} blacklisted systems '
+         f'{f"on, {count} deposits" if on else "off"}')
+
+    return _back('/commanders')
 
 
 # Same key: nobody has seen it yet.
 @app.post('/commanders/{commander_id}/link')
-def new_link(request: fastapi.Request, commander_id: int):
+def new_link(commander_id: int):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
         if not commander.active or commander.id not in deposits_util.unopened_links(session):
             error = f'No new link: {commander.name} opened the last one, or is disabled.'
-            return _crew_page(_here_only(request), f'<p class="bad">{_e(error)}</p>')
+            return _crew_page(f'<p class="bad">{_e(error)}</p>')
 
         note = '<p class="dim">The link from before no longer works.</p>'
-        box = _hand_over(request, session, commander, note)
+        box = _hand_over(session, commander, note)
         session.commit()
 
     _log(f'new one-time link to the access key of commander {commander.name!r}')
 
-    return _crew_page(_here_only(request), box)
+    return _crew_page(box)
 
 
 # `old`: start of the key to replace. A double click or a reload of the answer page changes nothing.
 @app.post('/commanders/{commander_id}/new-key')
-def new_key(request: fastapi.Request, commander_id: int, old: str = fastapi.Form(...)):
+def new_key(commander_id: int, old: str = fastapi.Form(...)):
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
         if commander.access_key[:8] != old:
             return _page('No new key made', """
-<p>This key was replaced already. The commander's card has a button for another one.</p>
+<p>This key was replaced already. The list of commanders has a button for another one.</p>
 <p><a href="/commanders">Back to the commanders</a></p>""", '/commanders')
 
         deposits_util.new_key(session, commander)
-        box = _hand_over(request, session, commander, '<p>The old key no longer works.</p>')
+        box = _hand_over(session, commander, '<p>The old key no longer works.</p>')
         session.commit()
 
-    here_only = _here_only(request)
-    how = 'shown' if here_only else 'with a one-time link'
+    how = 'with a one-time link' if KEY_LINK_BASE else 'shown'
     _log(f'new access key for commander {commander.name!r}, {how}')
 
-    return _crew_page(here_only, box)
+    return _crew_page(box)
+
+
+def _key_html(title, inner, status=200):
+    """Page behind a key link; guard, which sets HEADERS, runs only on the admin page."""
+    response = _html(title, inner, status)
+    response.headers.update(HEADERS)
+
+    return response
 
 
 def _key_link_ended():
-    return _html('Link not valid', (
+    return _key_html('Link not valid', (
         '<main class="panel login"><h1>Link not valid</h1><p>It was opened already, is older '
         f'than {deposits_util.KEY_LINK_H} hours, or there is a newer one. Ask for a new '
         'link.</p></main>'), 404)
 
 
-@app.get('/key/{token}')
+@key_pages.get('/key/{token}')
 def key_page(token: str):
     with deposits_orm.SessionFactory() as session:
         if deposits_util.key_link(session, token, _now())[0] is None:
             return _key_link_ended()
 
-    return _html('Your access key', f"""
+    # No action: TEAM_URL may have a path in front of /key/.
+    return _key_html('Your access key', f"""
 <main class="panel login"><h1>Your access key</h1>
-<form method="post" action="/key/{urllib.parse.quote(token)}">
+<form method="post">
 <button class="primary">Show it, once</button></form></main><script>{OPEN_JS}</script>""")
 
 
-@app.post('/key/{token}')
+@key_pages.post('/key/{token}')
 def use_key_link(request: fastapi.Request, token: str):
+    if not _same_origin(request):
+        return _text('Refused: form not sent from this page.', 403)
+
     # A made-up link never waits for, or holds up, an upload (WRITE_LOCK).
     with deposits_orm.SessionFactory() as session:
         if deposits_util.key_link(session, token, _now())[0] is None:
@@ -1138,13 +1210,12 @@ def use_key_link(request: fastapi.Request, token: str):
     logger.info(f'access key of commander {commander.name!r} opened by its one-time link '
                 f'from {deposits_login.address(request)}')
 
-    server = f'<p>Server URL:</p>{_copy(TEAM_URL)}' if TEAM_URL else ''
-
-    return _html('Your access key', f"""
+    return _key_html('Your access key', f"""
 <main class="panel login wide"><h1>Access key of {_e(commander.name)}</h1>
 <p class="warn">Shown only now: copy it into RhinoSpotter's Settings before you close this page.
 Do not pass it on.</p>
-{server}
+<p>Server URL:</p>
+{_copy(TEAM_URL)}
 <p>Access Key:</p>
 {_copy(commander.access_key)}</main>""")
 
@@ -1576,6 +1647,21 @@ def delete_all(commander_id: int, confirm: str = fastapi.Form('')):
     return _back('/deposits?' + urllib.parse.urlencode({'commander': commander.name}))
 
 
+def _send_again(session, systems):
+    """A new rev for every deposit in `systems` (ids), so that plugins past the old one download
+    it. Returns how many. The caller holds WRITE_LOCK and commits."""
+    Deposit = deposits_orm.Deposit
+
+    # Deleted ones first, as dedupe: the plugin's bookmark follows the last one it gets.
+    statement = (sa.select(Deposit).where(Deposit.system_id.in_(systems))
+                 .order_by(Deposit.deleted_time.is_(None), Deposit.id))
+    rows = session.scalars(statement).all()
+    for rev, deposit in enumerate(rows, deposits_util.next_rev(session)):
+        deposit.rev = rev
+
+    return len(rows)
+
+
 def _blacklist_row(session, entry):
     """One table row of the Blacklist page: what the entry hides, and its Remove form."""
     Deposit, System = deposits_orm.Deposit, deposits_orm.System
@@ -1624,8 +1710,9 @@ def _blacklist_page(name='', address='', error=''):
 <label for="address" class="dim">and/or system address</label>
 <input id="address" name="address" inputmode="numeric" maxlength="19" value="{_e(address)}">
 <button class="primary">Add</button></form>{problem}
-<p class="dim">No player gets deposits in these systems; uploads are kept, for admins only. Who
-already downloaded one keeps it.</p><div class="panel">{table}</div>""", '/blacklist')
+<p class="dim">Only commanders with <a href="/commanders">Blacklist-System</a> ticked get
+deposits in these systems; uploads are kept. Who already downloaded one keeps it.</p>
+<div class="panel">{table}</div>""", '/blacklist')
 
 
 @app.get('/blacklist')
@@ -1669,8 +1756,6 @@ def blacklist_add(name: str = fastapi.Form(''), address: str = fastapi.Form(''))
 @app.post('/blacklist/{entry_id}/remove')
 def blacklist_remove(entry_id: int):
     """Off the list; deposits no other entry hides get a new rev each: the team downloads them."""
-    Deposit = deposits_orm.Deposit
-
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         entry = session.get(deposits_orm.Blacklist, entry_id)
         if entry is None:
@@ -1681,15 +1766,10 @@ def blacklist_remove(entry_id: int):
         session.flush()
         shared = before - deposits_util.blacklisted_systems(session)
 
-        # Deleted ones first, as dedupe: the plugin's bookmark follows the last one it gets.
-        statement = (sa.select(Deposit).where(Deposit.system_id.in_(shared))
-                     .order_by(Deposit.deleted_time.is_(None), Deposit.id))
-        rows = session.scalars(statement).all()
-        for rev, deposit in enumerate(rows, deposits_util.next_rev(session)):
-            deposit.rev = rev
+        count = _send_again(session, shared)
         session.commit()
 
     _log(f'blacklist: {entry.name!r}, address {entry.address} removed, '
-         f'{len(rows)} deposits shared again')
+         f'{count} deposits shared again')
 
     return _back('/blacklist')

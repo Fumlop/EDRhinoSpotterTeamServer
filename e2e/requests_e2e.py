@@ -124,8 +124,8 @@ def shot(path, name):
 
 
 def card(home, name):
-    """The home page's commander card of `name`, '' when not listed."""
-    found = re.search(r'<div class="card"><div class="head"><b>' + re.escape(name) + r'</b>.*?</details></div></div>', home)
+    """The two table rows of `name` on the commanders page, '' when not listed."""
+    found = re.search(r'<tr><td><details class="who"><summary><b>' + re.escape(name) + r'</b>.*?<tr class="fold">.*?</tr>', home)
     return found.group(0) if found else ""
 
 
@@ -316,8 +316,9 @@ def main():
     _, after_allow = submit(keys["Delta"], [])
     got, _ = download(keys["Delta"])
     _, home = call(ADMIN + "/commanders", headers=AUTH)
-    check("27 Allow download now: rev in the answer, download from 0 has the team's deposits, card ACTIVE",
-          allowed in (200, 303) and "rev" in after_allow and f"E2E Req {RUN} A" in got and "ACTIVE" in card(home, names["Delta"]),
+    check("27 Allow download now: rev in the answer, download from 0 has the team's deposits, badge TRIAL gone",
+          allowed in (200, 303) and "rev" in after_allow and f"E2E Req {RUN} A" in got and ">active ·" in card(home, names["Delta"])
+          and "TRIAL" not in card(home, names["Delta"]),
           f"{allowed}, {sorted(got)[:3]}")
     with sqlite3.connect(DB) as conn:       # the date passing: trial_until set 1 minute into the past
         conn.execute("UPDATE commander SET trial_until = datetime('now', '-1 minute') WHERE name = ?", (names["Echo"],))

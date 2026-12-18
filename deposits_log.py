@@ -21,6 +21,7 @@ LOG_MB = deposits_config.get('LOG_MB', 10)
 
 FORMAT = '%(asctime)s %(levelname)s %(message)s'
 _NAME = re.compile(r'server-(\d{4}-\d\d-\d\d)\.(\d+)\.log')
+_KEY_LINK = re.compile(r'/key/.*')
 
 logger = logging.getLogger('deposits_server')
 
@@ -107,9 +108,20 @@ def _is_file(stream):
         return False
 
 
+def _hide_key_link(record):
+    """Filter of uvicorn.access: the token of a key link nobody opened yet would open it."""
+    if isinstance(record.args, tuple):
+        record.args = tuple(_KEY_LINK.sub('/key/...', value) if isinstance(value, str) else value
+                            for value in record.args)
+
+    return True
+
+
 def start():
     """Server and uvicorn log into DayFiles. A terminal, pipe or journal keeps its output; one
     redirected to a file ends here, nothing would ever shorten that file."""
+    logging.getLogger('uvicorn.access').addFilter(_hide_key_link)
+
     try:
         handler = DayFiles(LOG_DIR, LOG_DAYS, LOG_MB * 1024 * 1024)
     except OSError as exc:

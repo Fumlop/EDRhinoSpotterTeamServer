@@ -207,8 +207,9 @@ def get_body(session, system, name, journal_id):
 def add_commander(session, name, role='user', trial_until=None):
     """New active commander with a fresh 64-hex (256-bit) access key, `role` (deposits_orm.ROLES)
     and `trial_until` (naive UTC, deposits_orm.TRIAL_OPEN or None). A deleted commander of that
-    name comes back with a new key and their deposits.
+    name comes back with a new key and their deposits, without blacklisted systems.
     Raises ValueError when the name exists and is not deleted, or `role` is not in ROLES."""
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     old = lookup(session, deposits_orm.Commander, name)
     role = lookup(session, deposits_orm.Role, role)
 
@@ -224,10 +225,13 @@ def add_commander(session, name, role='user', trial_until=None):
         old.role = role
         old.deleted_time = None
         old.trial_until = trial_until
+        old.added_time = now
+        old.gets_blacklisted = False
         return old
 
     commander = deposits_orm.Commander(name=name, access_key=secrets.token_hex(32), active=True,
-                                       role=role, trial_until=trial_until)
+                                       role=role, trial_until=trial_until,
+                                       added_time=now)
     session.add(commander)
     session.flush()
 

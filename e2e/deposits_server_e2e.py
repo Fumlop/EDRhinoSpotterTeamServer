@@ -385,7 +385,8 @@ def admin_invite_checks(first_env, admin_port):
     """31. Logins of further admins by one-time link, behind the https proxy the test plays."""
     admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Invite-" + "k4Tz8Qm2Ds"
     main_key = base64.b32encode(os.urandom(20)).decode()
-    env = {**first_env, "ADMIN_PASSWORD": password, "ADMIN_TOTP": main_key, "ADMIN_PROXY": "127.0.0.1"}
+    env = {**first_env, "ADMIN_PASSWORD": password, "ADMIN_TOTP": main_key, "ADMIN_PROXY": "127.0.0.1",
+           "TEAM_URL": "https://spots.example/submit"}
     proc, base = start_server(EXAMPLE, env, "invite.log")
     used, links = {}, []
 
@@ -407,9 +408,11 @@ def admin_invite_checks(first_env, admin_port):
     via_proxy = {"X-Forwarded-For": "198.51.100.200", "X-Forwarded-Proto": "https"}
 
     def visit(path, auth=None, data=None, visitor="203.0.113.5"):
-        headers = {"X-Forwarded-For": visitor, "X-Forwarded-Proto": "https", "Host": "manage.example",
+        """`path` at the admin page's host, a key link at the team server's."""
+        team = path.startswith("/key/")
+        headers = {"X-Forwarded-For": visitor, "X-Forwarded-Proto": "https", "Host": "spots.example" if team else "manage.example",
                    "Sec-Fetch-Site": "same-origin"}
-        return requests.request("GET" if data is None else "POST", admin + path, data=data, auth=auth, headers=headers,
+        return requests.request("GET" if data is None else "POST", (base if team else admin) + path, data=data, auth=auth, headers=headers,
                                 timeout=20, allow_redirects=False)
 
     def enter(name, word, key, visitor="203.0.113.5"):
@@ -437,11 +440,12 @@ def admin_invite_checks(first_env, admin_port):
 
     def added(data):
         page = visit("/commanders", main, data)
-        found = re.search(r"<code>https://manage\.example(/key/[\w-]{43})</code>", page.text)
+        found = re.search(r"<code>https://spots\.example(/key/[\w-]{43})</code>", page.text)
         return page, found and found[1]
 
     def badge(name):
-        return re.search(re.escape(name) + r'</b><span class="badge[^"]*">([^<]*)<', visit("/commanders", main).text)[1]
+        """Text of the badge beside the name; ACTIVE for a listed commander without one."""
+        return re.search(f"<b>{re.escape(name)}" + r'</b>(?:<span class="badge[^"]*">([^<]*)<)?', visit("/commanders", main).text)[1] or "ACTIVE"
 
     full, cy_link = added({"name": "E2E Cy", "rights": "full", "trial": "14"})
     trial, _ = added({"name": "E2E Tia", "rights": "trial", "trial": "14"})
@@ -456,18 +460,36 @@ def admin_invite_checks(first_env, admin_port):
           and not any(re.search(r"[0-9a-f]{64}", p.text) for p in (full, trial, twice)), f"{wrong}, {[r[2] for r in rows]}")
     new_link = f"/commanders/{cid('E2E Cy')}/link"
     waits = [badge("E2E Cy"), "E2E Cy" in visit("/commanders?role=waiting", main).text]
-    newer = re.search(r"(/key/[\w-]{43})</code>", visit(new_link, main, {}).text)[1]
+    handed = [visit(new_link, main, {}).text]
+    newer = re.search(r"(/key/[\w-]{43})</code>", handed[0])[1]
     old_gone = visit(cy_link, None, {}).status_code
     db("UPDATE setting SET value = substr(value, 1, 65) || '2026-01-01T00:00:00' WHERE name = ?", f"key_link_{cid('E2E Cy')}")
     late = badge("E2E Cy")
-    newest = re.search(r"(/key/[\w-]{43})</code>", visit(new_link, main, {}).text)[1]
-    shown = visit(newest, None, {}).text
+    handed.append(visit(new_link, main, {}).text)
+    newest = re.search(r"(/key/[\w-]{43})</code>", handed[1])[1]
+    at_admin = [requests.request(how, admin + newest, headers={"X-Forwarded-For": "203.0.113.5", "X-Forwarded-Proto": "https", "Host": "manage.example",
+                                 "Sec-Fetch-Site": "same-origin"}, timeout=10, allow_redirects=False, auth=who) for who in (None, main) for how in ("GET", "POST")]
+    answers = [visit(newest), visit(newest, None, {})]
+    shown = answers[1].text
+    check("31 key link at the team server's address only: nothing of it names the admin page; the admin page does not open it (to the login; logged in 404), page headers as there",
+          "manage.example" not in "".join([full.text, trial.text, twice.text, shown, *handed]) and "<code>https://spots.example/submit</code>" in shown
+          and [a.status_code for a in at_admin] == [303, 303, 404, 404] and [a.headers.get("Location") for a in at_admin[:2]] == ["/login"] * 2
+          and all(a.headers.get("X-Frame-Options") == "DENY" and a.headers.get("Cache-Control") == "no-store"
+                  and "default-src 'none'" in a.headers.get("Content-Security-Policy", "") for a in answers), [a.status_code for a in at_admin])
     after = [badge("E2E Cy"), "<b>E2E Cy</b>" in visit("/commanders?role=waiting", main).text]
     none_left = visit(new_link, main, {}).text
     links += [p[5:] for p in (cy_link, newer, newest)]
     check("31 card: LINK NOT OPENED and its filter, LINK EXPIRED, ACTIVE once opened; New link: the same key, the link before dead; none after it was opened",
           waits == ["LINK NOT OPENED", True] and old_gone == 404 and late == "LINK EXPIRED" and f"<code>{first_cy}</code>" in shown
           and after == ["ACTIVE", False] and "No new link" in none_left and "/key/" not in none_left, f"{waits}, {old_gone}, {late}, {after}")
+    table = visit("/commanders", main).text
+    keys = [k for k, in db("SELECT access_key FROM commander WHERE deleted_time IS NULL")]
+    heads = re.findall(r"<th>(.*?)</th>", table)
+    rows = re.findall(r'<tr><td><details class="who">.*?</tr>', table)
+    check("31 commanders table: Name, Added, Role, Blacklist-System, Key; one row each, the Key column has only the button; no key, nor its first 4 characters",
+          heads == ["Name", "Added", "Role", "Blacklist-System", "Key"] and len(rows) == len(keys) >= 4
+          and all(re.search(r"<td>(<form [^>]*/key\"><button>New key</button></form>)?</td></tr>$", row) for row in rows) and sum("New key" in row for row in rows) >= 4
+          and not re.search(r"[0-9a-f]{64}", table) and not any(f">{k[:4]}" in table or k[:8] in table for k in keys), f"{heads}, {len(rows)} rows")
     before = visit(f"/commanders/{cid('E2E Ada')}/invite", main, {}).status_code
     for name in ("E2E Ada", "E2E Bea"):
         visit(f"/commanders/{cid(name)}/role", main, {"role": "admin"})
@@ -578,7 +600,7 @@ def admin_invite_checks(first_env, admin_port):
     check("31 unknown name answered as fast as a known one (median of 7, within 40 %)", 0.6 < unknown / known < 1.67,
           f"known {known * 1000:.0f} ms, unknown {unknown * 1000:.0f} ms")
 
-    shown = {what: {html.unescape(n) for n in re.findall(r'<div class="head"><b>([^<]*)</b>', visit("/commanders" + what, main).text)}
+    shown = {what: {html.unescape(n) for n in re.findall(r'<summary><b>([^<]*)</b>', visit("/commanders" + what, main).text)}
              for what in ("", "?role=admin", "?role=user", "?role=%3Cb%3E")}
     roles = dict(db("SELECT c.name, r.name FROM commander c JOIN role r ON r.id = c.role_id WHERE c.deleted_time IS NULL"))
     by_role = {r: {n for n, role in roles.items() if role == r} for r in ("admin", "user")}
@@ -589,14 +611,14 @@ def admin_invite_checks(first_env, admin_port):
     folder = os.path.join(os.path.dirname(first_env["DEPOSITS_DB"]), "backups")
     copies = sorted(os.listdir(folder))
     denied = [visit(f"/commanders/{cid('E2E Bea')}/{what}", ada, data).status_code for what, data in
-              (("active", {"active": 0}), ("delete", {"confirm": "E2E Bea"}), ("role", {"role": "user"}), ("invite", {}), ("key", {}))]
+              (("active", {"active": 0}), ("delete", {"confirm": "E2E Bea"}), ("role", {"role": "user"}), ("invite", {}), ("key", {}), ("blacklist", {"on": 1}))]
     denied += [visit(f"/commanders/{cid('E2E Cy')}/role", ada, {"role": "admin"}).status_code,
                visit(f"/commanders/{cid('E2E Ada')}/invite", ada, {}).status_code, visit("/backup", ada, {}).status_code]
     allowed = [visit(f"/commanders/{cid('E2E Cy')}/active", ada, {"active": 0}).status_code, visit("/deposits", ada).status_code]
     state = db("SELECT c.name, c.active, r.name FROM commander c JOIN role r ON r.id = c.role_id "
                "WHERE c.name IN ('E2E Bea', 'E2E Cy') ORDER BY c.name")
     check("31 an invited admin: no links, roles, backups, disabling, deleting or keys of admins (403, not offered, nothing changed); commanders and deposits yes",
-          denied == [403] * 8 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
+          denied == [403] * 9 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
           and "/invite" not in home and "/role" not in home and "/backup" not in home and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
 
     keys_of = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')"))
@@ -624,7 +646,7 @@ def admin_invite_checks(first_env, admin_port):
     made = visit(cy_new, ada, {"old": old_cy[:8]}).text
     again = visit(cy_new, ada, {"old": old_cy[:8]}).text
     cy_key = db("SELECT access_key FROM commander WHERE name = 'E2E Cy'")[0][0]
-    key_path = re.search(r"<code>https://manage\.example(/key/[\w-]{43})</code>", made)[1]
+    key_path = re.search(r"<code>https://spots\.example(/key/[\w-]{43})</code>", made)[1]
     answers = [send(k).status_code for k in (old_cy, old_token, cy_key)]
     check("31 new key: not offered on the card itself; refused without a login, by GET, without or with a wrong start of the old key, for an admin by an invited one",
           "/new-key" in shown_cy and "/new-key" not in home and refused == [303, 405, 422, 403]
@@ -647,7 +669,7 @@ def admin_invite_checks(first_env, admin_port):
     visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 0})
     late += [visit(key_path).status_code, visit(key_path, None, {}).status_code]
     visit(f"/commanders/{cid('E2E Cy')}/active", main, {"active": 1})
-    foreign = requests.post(admin + key_path, headers={**via_proxy, "Sec-Fetch-Site": "cross-site"}, timeout=10).status_code
+    foreign = requests.post(base + key_path, headers={**via_proxy, "Sec-Fetch-Site": "cross-site"}, timeout=10).status_code
     check("31 key link: 24 h, its token not in the db; opened without a script (chat preview) it stays open and shows no key; too old or commander disabled: 404; from another site: 403",
           23.9 < hours <= 24 and key_path[5:] not in stored and [p.status_code for p in previews] == [200] * 3
           and not any(cy_key in p.text or "E2E Cy" in p.text for p in previews) and late == [404] * 4 and foreign == 403, f"{hours:.2f} h, {late}, {foreign}")
@@ -821,7 +843,7 @@ def migration_checks(first_env, admin_port):
 
     moved = {**env, "DEPOSITS_DB": os.path.join(folder, files[0]), "PORT": str(free_port())}
     code, text = cli("upgrade", env=moved)
-    check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.1.0" in text, text.strip()[-200:])
+    check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.2.0" in text, text.strip()[-200:])
 
 
 def download_checks(first_env, admin_port):
@@ -890,8 +912,8 @@ def download_checks(first_env, admin_port):
     other = re.search(r"<code>([0-9a-f]{64})</code>", press(f"/commanders/{bob}/new-key", old=added[:8]))[1]
     works = [requests.post(base + "/submit", timeout=10, json={"access_key": k, "deposits": []}).status_code for k in (added, other)]
     home = requests.get(admin + "/commanders", auth=auth, timeout=10).text
-    check("35 admin page on 127.0.0.1 (nobody else could open a link): add, show and new key give the key itself, no link, card ACTIVE",
-          f"<code>{added}</code>" in again and works == [401, 200] and "/key/" not in again and "LINK" not in home
+    check("35 without TEAM_URL (no address for a link): add and new key give the key itself, no link, no badge; the question before a new key shows none",
+          added not in again and "<code>" not in again and "Replace the key" in again and 'class="badge' not in home and works == [401, 200] and "/key/" not in again and "LINK" not in home
           and "Add and show key" in home and other not in home, works)
     stop_server(proc)
 
@@ -990,11 +1012,57 @@ def blacklist_checks(first_env, admin_port):
     page = requests.get(admin + "/blacklist", auth=auth, timeout=10).text
     check("36 a name is shown as text; no deposit there yet is said", "&lt;b&gt;Sol" in page and "<b>Sol" not in page and "none yet" in page)
 
+    # Blacklist-System (2.2.0): Cleo gets those systems, too. On the list: Farm (10, 11) by address, Core B (9) by name.
+    press("/blacklist", name="core b")
+    cleo = re.search(r"[0-9a-f]{64}", cli("add", "Cleo", env=env)[1])[0]
+    def cid(name):
+        return db("SELECT id FROM commander WHERE name = ?", name)[0][0]
+    def tick(on, name="Cleo", **kind):
+        return press(f"/commanders/{cid(name)}/blacklist", **({"on": 1} if on else {}), **kind)
+    def box(name):
+        """Whether the box of `name` on the commanders page is ticked."""
+        home = requests.get(admin + "/commanders", auth=auth, timeout=10).text
+        return " checked" in re.search(f'aria-label="Blacklisted systems for {name}"([^>]*)>', home)[1]
+    full, _, seen = pages(cleo)
+    ticked = tick(True)
+    got, boxes = {who: pages(key, seen)[0] for who, key in (("Cleo", cleo), ("Bob", bob), ("Ada", ada))}, [box("Cleo"), box("Bob")]
+    check("36 Blacklist-System ticked: a plugin past those revs gets the hidden spots with its next download, nobody else; only that box ticked",
+          not {9, 10, 11} & set(full) and ticked.status_code == 303 and got == {"Cleo": [9, 10, 11], "Bob": [], "Ada": []} and boxes == [True, False], f"{got}, {boxes}")
+    top = db("SELECT max(rev) FROM deposit")
+    tick(True)
+    same = db("SELECT max(rev) FROM deposit") == top
+    seen = pages(cleo, seen)[2]
+    send(ada, spot(16, "Farm", system_address=other), spot(17, "Open"))
+    send(cleo, spot(19, "Farm", system_address=other))
+    db("UPDATE deposit SET deleted_time = '2026-12-14 22:00:00.000000', rev = (SELECT max(rev) + 1 FROM deposit) WHERE latitude = 11")
+    later, text, _ = pages(cleo, seen)
+    check("36 ticked: new ones there come, their own too, a deleted one as deleted; a full download has them; ticked twice raises no rev",
+          same and later == [11, 16, 17, 19] and text.count('"deleted": true') == 1 and {9, 10, 16, 19} <= set(pages(cleo)[0])
+          and not {9, 10, 16, 19} & set(pages(bob)[0]), f"{later}, {same}")
+    tick(False)
+    seen = pages(cleo)[2]
+    send(ada, spot(18, "Farm", system_address=other))
+    off = [pages(cleo, seen)[0], sorted({9, 10, 16, 18, 19} & set(pages(cleo)[0])), box("Cleo")]
+    tick(True)
+    press(f"/commanders/{cid('Cleo')}/delete", confirm="Cleo")
+    gone = tick(True).status_code
+    press("/commanders", name="Cleo", rights="full")
+    back = db("SELECT gets_blacklisted, added_time > datetime('now', '-1 minute') FROM commander WHERE name = 'Cleo'")
+    wrong = [tick(True, login=None).headers.get("Location"), tick(True, site="cross-site").status_code, press("/commanders/999/blacklist", on=1).status_code]
+    check("36 ticked off: none any more; deleted 404, added again: not ticked, added now; without a login, from another site, unknown: refused",
+          off == [[], [], False] and gone == 404 and back == [(0, 1)] and wrong == ["/login", 403, 404] and not box("Cleo"), f"{off}, {gone}, {back}, {wrong}")
+    db("UPDATE commander SET added_time = NULL WHERE name = 'Bob'")
+    home = requests.get(admin + "/commanders", auth=auth, timeout=10).text
+    dates = {n: re.search(f"<b>{n}</b>" + r'.*?<td class="mono">([^<]*)</td>', home)[1] for n in ("Ada", "Bob")}
+    since = db("SELECT date(added_time) FROM commander WHERE name = 'Ada'")[0][0]
+    check("36 column Added: the date, '-' for a commander from before 2.2.0", dates == {"Ada": since, "Bob": "-"} and since, dates)
+
     stop_server(proc)
     proc, base = start_server(EXAMPLE, env, "blacklist2.log")
     log = log_text("blacklist.log")
     check("36 the list outlives a restart; the log names each change", set(pages(bob)[0]).isdisjoint({10, 11})
-          and "blacklist: 'cORE', address None added" in log and "removed, 10 deposits shared again" in log and "Traceback" not in log)
+          and "blacklist: 'cORE', address None added" in log and "removed, 10 deposits shared again" in log
+          and "commander 'Cleo' blacklisted systems on, 3 deposits" in log and "commander 'Cleo' blacklisted systems off" in log and "Traceback" not in log)
     stop_server(proc)
 
 
@@ -1336,8 +1404,8 @@ def main():
         roles = {r[0] for r in conn.execute("SELECT r.name FROM commander c JOIN role r ON r.id = c.role_id")}
         version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
         logins = conn.execute("SELECT count(*) FROM admin_login").fetchone()[0]
-    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.1.0",
-          roles == {"user"} and logins == 0 and version == [("2.1.0",)], f"{roles} {version}")
+    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.2.0",
+          roles == {"user"} and logins == 0 and version == [("2.2.0",)], f"{roles} {version}")
     cli("upgrade", env=env)
     check("2 second upgrade: revs unchanged", [r["rev"] for r in rows(db)] == revs, str([r["rev"] for r in rows(db)]))
 
@@ -1389,9 +1457,9 @@ def main():
           early.returncode != 0 and "deposits_cli.py upgrade" in early.stderr and "move deposit.terrain" in early.stderr,
           early.stderr.strip()[-200:])
     code, said = cli("upgrade", env=mig_env)
-    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.1.0",
+    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.2.0",
           code == 0 and "1 same-named systems split off" in said and "1 split off per system" in said
-          and "db_version: before 1.5.0 -> 2.1.0" in said, said.strip().replace("\n", " | ")[-400:])
+          and "db_version: before 1.5.0 -> 2.2.0" in said, said.strip().replace("\n", " | ")[-400:])
     with sqlite3.connect(v14_db) as conn:
         systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
         bodies = conn.execute("SELECT b.name, s.address FROM body b JOIN system s ON s.id = b.system_id "
@@ -1406,8 +1474,8 @@ def main():
     with sqlite3.connect(v14_db) as conn:
         again_rows = conn.execute("SELECT count(*) FROM deposit").fetchone()[0]
         again_systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
-    check("3b db_version 2.1.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
-          version == [("2.1.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
+    check("3b db_version 2.2.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
+          version == [("2.2.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
           and again_rows == 4 and again_systems == systems, f"{version} {again.strip()[-120:]!r} {again_rows}")
     check("3b systems: E2E Mig twice (7001, 7002), E2E Mig NoAddr without",
           systems == [("E2E Mig", 7001), ("E2E Mig", 7002), ("E2E Mig NoAddr", None)], str(systems))
@@ -2355,8 +2423,8 @@ def main():
           counted and counted.groups() == (str(active), str(disabled)) and active >= 3
           and "Ann&lt;b&gt;" not in start and 'action="/commanders"' not in start and 'action="/commanders"' in home.text,
           f"{counted and counted.groups()}, db {active} active, {disabled} disabled")
-    check("26 add: page shows the 64-hex key once, the commanders page only its first 4; name HTML escaped; duplicate refused without 500",
-          key_ann and key_bob and key_ann not in home.text and key_ann[:4] in home.text and "Ann&lt;b&gt;" in home.text
+    check("26 add: page shows the 64-hex key once, the commanders page nothing of it; name HTML escaped; duplicate refused without 500",
+          key_ann and key_bob and key_ann not in home.text and f"{key_ann[:4]}..." not in home.text and "Ann&lt;b&gt;" in home.text
           and "Ann<b>" not in home.text and dup.status_code == 200 and "exists already" in dup.text and key_dup is None,
           f"dup {dup.status_code}")
     url26 = base26 + "/submit"

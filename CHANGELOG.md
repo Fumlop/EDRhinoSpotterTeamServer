@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0
+
+Database: `commander.added_time`, `commander.gets_blacklisted`, `db_version` 2.2.0 (`upgrade`, run by `update` and `install`). No change in the plugin.
+
+- One-time key links open at the team server (`TEAM_URL`, path `/key/`), no longer at the address of the admin page, which they gave away to every new commander. Links made before the update no longer open: *New link*. A proxy that forwards only `/submit` must also forward `/key/`.
+- Without `TEAM_URL` in `.env` there are no links: the admin page shows a new key once, whatever address it is open at. Before, that was so only on `127.0.0.1`, and links were made without `TEAM_URL`, too.
+- Commanders page: a table with name, date added, role (drop-down), *Blacklist-System* and *New key*; everything else unfolds under the name. No part of a key is shown any more, and *show* is gone: a lost key is replaced.
+- *Blacklist-System*: a commander with it ticked also downloads deposits in blacklisted systems, those stored before with the next download. Off for everyone after the update.
+- The date added is empty for commanders from before this release.
+- The token of a key link does not get into the server log.
+- E2E: `deposits_server_e2e.py` 278/278, `new_key_browser.mjs` 15/15, `update_e2e.py` 35/35 (also from 2.1.2), `requests_e2e.py` 32/32. The other harnesses were not run for this release.
+
 ## 2.1.3
 
 Database: deposits stored with more than 6 rigs get 6 (`upgrade`, run by `update` and `install`). No change in the plugin.

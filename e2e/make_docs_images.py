@@ -79,7 +79,7 @@ def main():
     os.makedirs(os.path.join(REPO, "docs"), exist_ok=True)
     port, admin_port = free_port(), free_port()
     env_file = os.path.join(OUT, "docs.env")
-    pathlib.Path(env_file).write_text(f"ADMIN_PASSWORD={PASSWORD}\nADMIN_PORT={admin_port}\n", encoding="utf-8")
+    pathlib.Path(env_file).write_text(f"ADMIN_PASSWORD={PASSWORD}\nADMIN_PORT={admin_port}\nTEAM_URL=http://127.0.0.1:{port}/submit\n", encoding="utf-8")
     env = {**os.environ, "DEPOSITS_ENV": env_file, "DEPOSITS_DB": os.path.join(OUT, "docs.db"),
            "PID_FILE": os.path.join(OUT, "server.pid"), "LOG_DIR": os.path.join(OUT, "logs")}
     log = open(os.path.join(OUT, "server.log"), "w", encoding="utf-8")
@@ -96,7 +96,9 @@ def main():
         keys = []
         for name, trial in COMMANDERS:
             page = call(admin + "/commanders", form={"name": name, "trial": trial}, auth=True)
-            keys.append(page.split("<code>")[1].split("</code>")[0])
+            link = page.split("<code>")[1].split("</code>")[0]
+            opened = call(link, form={}, auth=True)                        # used up: no LINK NOT OPENED
+            keys.append(re.search(r"<code>([0-9a-f]{64})</code>", opened).group(1))
         for n, (who, system, body, material, lat, lon) in enumerate(DEPOSITS):
             call(upload + "/submit", body={"access_key": keys[who], "deposits": [{
                 "system": system, "body": body, "location": 1, "material": material, "rigs": (6, 4, 5, 3)[n % 4],
@@ -107,6 +109,7 @@ def main():
         rook = re.search(r'action="/commanders/(\d+)/delete-deposits"', found).group(1)
         call(admin + f"/commanders/{rook}/active", form={"active": 0}, auth=True)
         call(admin + "/commanders/1/role", form={"role": "admin"}, auth=True)
+        call(admin + "/commanders/2/blacklist", form={"on": 1}, auth=True)
         call(admin + "/backup", form={}, auth=True)
         render(admin, "/", "admin-control-room", height=580)
         render(admin, "/commanders", "admin-commanders", height=900)
