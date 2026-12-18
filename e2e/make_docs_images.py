@@ -1,4 +1,4 @@
-"""README images docs/admin-control-room.png, docs/admin-commanders.png and docs/admin-deposits.png from a scratch server.
+"""README images docs/admin-control-room.png and docs/admin-commanders.png from a scratch server.
 
     .venv/Scripts/python.exe e2e/make_docs_images.py
 
@@ -35,6 +35,8 @@ DEPOSITS = [   # (commander index, system, body, material, latitude, longitude)
     (2, "HIP 38235", "HIP 38235 B 2", "Iridium", -2.40, 5.50), (0, "HIP 38235", "HIP 38235 B 2", "Osmium", -2.90, 6.10),
     (3, "Hyades Sector GW-V c2-4", "Hyades Sector GW-V c2-4 1", "Low Temp Diamonds", 51.00, 12.00),
     (1, "Eme", "Eme 5 b", "Ruby", 7.70, -33.30), (2, "Wulpurna", "Wulpurna 4", "Deuterium", 18.80, 99.90)]
+
+MARKED = ("10-02", "10-03", "10-11", "10-24", "11-07", "11-08", "11-21", "11-29", "12-06", "12-12", "12-13")  # day of each
 
 
 def free_port():
@@ -104,16 +106,15 @@ def main():
                 "system": system, "body": body, "location": 1, "material": material, "rigs": (6, 4, 5, 3)[n % 4],
                 "latitude": lat, "longitude": lon, "planet_radius": 1_800_000.0, "amount": "High",
                 "density": "Medium", "depleted": False, "depleted_at": None,
-                "marked_at": "2026-12-12T18:30:00Z", "commander": "x"}]})
+                "marked_at": f"2026-{MARKED[n]}T18:30:00Z", "commander": "x"}]})
         found = call(admin + "/deposits?" + urllib.parse.urlencode({"commander": "CMDR Tamsin Rook"}), auth=True)
         rook = re.search(r'action="/commanders/(\d+)/delete-deposits"', found).group(1)
         call(admin + f"/commanders/{rook}/active", form={"active": 0}, auth=True)
         call(admin + "/commanders/1/role", form={"role": "admin"}, auth=True)
         call(admin + "/commanders/2/blacklist", form={"on": 1}, auth=True)
         call(admin + "/backup", form={}, auth=True)
-        render(admin, "/", "admin-control-room", height=580)
+        render(admin, "/", "admin-control-room", height=860)
         render(admin, "/commanders", "admin-commanders", height=900)
-        render(admin, "/deposits", "admin-deposits", opened=1, height=620)
     finally:
         server.terminate()
         server.wait(10)

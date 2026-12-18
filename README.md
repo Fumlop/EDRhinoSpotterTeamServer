@@ -36,6 +36,7 @@ FastAPI, Uvicorn, SQLAlchemy.
 
 **Control room**: is the server running, is there a newer release, how many
 deposits and commanders, newest upload, database size, backups, *Back up now*.
+*Spots scouted* shows how many spots were marked over time: *12m*, *6m*, *3m*, *1m* or *1d*.
 
 ![Commanders](docs/admin-commanders.png)
 
@@ -75,8 +76,6 @@ only gold (6 rigs or more), silver (5) or bronze (4) ones, medals as in RhinoSpo
 *Delete* takes a deposit out of the team download; a resend does not bring it back.
 RhinoSpotter 8.1.0 and newer flags its copy "deleted on server"; older plugins keep it.
 Undo: restore a backup.
-
-![Deposits](docs/admin-deposits.png)
 
 **Blacklist**: systems whose deposits only commanders with *Blacklist-System* ticked get, for example your core systems. Enter the system name
 (any case), the system address (`SystemAddress` in the journal), or both: either one is enough to match.

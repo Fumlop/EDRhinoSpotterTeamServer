@@ -165,6 +165,8 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers for the control room |
+| `_spot_edges(span, now)`, `_spot_counts(session, edges)`, `_spots_section(span, edges, counts)` | chart on the control room: edges of the bars of a `SPOT_SPANS` range, live deposits per bar by `marked_time` (none: `uploaded_time`), bars with filter links and table |
+| `_scale_top(most)` | top of its scale |
 | `_crew(session)` | commanders, number of deleted ones, deposits spotted by each |
 | `_commander_row(c, spotted, now, login, link_end)` | two table rows of one commander: the columns, and `_commander_details`, shown while the name is unfolded; only what this admin may change |
 | `_badge(c, link_end, now)` | DISABLED, LINK NOT OPENED, LINK EXPIRED or TRIAL beside the name |

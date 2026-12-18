@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0
+
+No database change. No change in the plugin.
+
+- Control room: *Spots scouted*, a chart of the spots marked over time, below the status cards. Ranges *12m* (per month), *6m* and *3m* (per week), *1m* (per day), *1d* (per hour); at first 3m. Counted by the time a spot was marked, in UTC, or uploaded when that is missing. Deleted deposits are not counted.
+- E2E: `deposits_server_e2e.py` 278/278, `spots_chart_e2e.py` (premise `spots_chart.md`) 18/18, `new_key_browser.mjs` 15/15, `update_e2e.py` 35/35, `requests_e2e.py` 32/32, `backup_e2e.py` 8/8.
+
 ## 2.2.0
 
 Database: `commander.added_time`, `commander.gets_blacklisted`, `db_version` 2.2.0 (`upgrade`, run by `update` and `install`). No change in the plugin.
