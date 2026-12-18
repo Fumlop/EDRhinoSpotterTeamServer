@@ -301,12 +301,16 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     4 s in one server for the expiry.
 31. Further admins by one-time link, proxy played as in 30: link page, wrong entries, 6 uses at once,
     mixed-up logins, rights of an invited admin, a new commander (key shown instead of a link, Full member made a
-    trial or a trial a full member, badge and filter of an unopened link), the key page (shows a key, opens by GET), key replaced (old key or its
+    trial or a trial a full member, badge and filter of an unopened link), the key link names the admin page, opens there,
+    or comes without the security headers, the key page (shows a key, opens by GET), key replaced (old key or its
     upload token still works, made by a double click or a reload, for an admin by an invited one), the
     one-time link to it (burnt by a chat preview, opened twice, too old, after a newer key, after delete
     and add, from another site), disable by command line, new and expired links (time
     moved in the db), made user, deleted, names in the log. The QR code is compared with one drawn
     from the same address; no phone reads it. The copy button and the clicks: `new_key_browser.mjs`.
+    Commanders table: a column missing or in another order; a commander without a row; the Key column or the rest of the
+    page shows a key or its start; an invited admin changes role or box of an admin. Unfolding, and role and box stored on
+    change: `new_key_browser.mjs`.
 32. Depleted marks 40 d old, own db, two commanders. Ways it can fail: never taken off; taken off
     early (39.9 d); without a new `rev` (nobody downloads it), or all with one `rev`; a mark without a
     time stays for ever; amount stays "Depleted"; a deleted deposit changed; the old mark sent again by
@@ -321,15 +325,18 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     (on its first page, or on a later one, whose `after` looks like any other); a later download does not, so the
     plugins keep them; one deleted while a full download runs is lost; a second PC of the same commander gets no
     deleted ones while the first runs a full download; the Depleted mark of a deleted duplicate is sent
-    and lands on the kept deposit in the plugin. Also: admin page on 127.0.0.1, where a link would open for nobody else:
-    the key has to be shown, the card must not wait for a link. Not covered: a server restart during a full download
+    and lands on the kept deposit in the plugin. Also: no `TEAM_URL`, so no address for a link:
+    the new key has to be shown, nothing must wait for a link. Not covered: a server restart during a full download
     (the pages left then list the deleted ones).
 36. Blacklisted systems, own server and db, 4 per page. Ways it can fail: a spot there in a full download, a later one, as
     deleted (it carries the coordinates), or in the uploader's own download; a page of only hidden spots ends the
     download or never ends it; another case of the name, only the address, or an upload without an address gets
     through; a system whose name only begins the same is hidden; the upload is refused, so the plugin shows an error;
     taken off the list, the spots never come, or come while another entry still hides them; a typo is taken
-    silently; a stranger adds or reads entries; the list is gone after a restart. Not covered: plugins that got a spot
+    silently; a stranger adds or reads entries; the list is gone after a restart. Blacklist-System ticked for one commander: spots stored before never come (the plugin is
+    past their `rev`), others get them, too; ticked twice raises `rev`; ticked off they still come; it survives delete and
+    add; a stranger ticks it; only systems on the list by address come, not those by name; their own upload does not come
+    back. Column Added: a made-up date for a commander from before 2.2.0, none for a new one. Not covered: plugins that got a spot
     before (they keep it, by decision); a download running at the moment of the change.
 34. Filters of the Deposits page, own server and db. Ways it can fail: a deleted deposit listed as
     active or depleted; a mark without a time left out; the first day of *From* left out; the date

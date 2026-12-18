@@ -149,6 +149,13 @@ class Commander(Declarative_Base):
     # No download before then; TRIAL_OPEN.
     trial_until:    Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
+    # Naive UTC; None: added before 2.2.0.
+    added_time:     Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Downloads deposits in blacklisted systems, too.
+    gets_blacklisted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                   server_default=sqlalchemy.false())
+
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.name}">'
 
@@ -282,8 +289,9 @@ class Deposit(Declarative_Base):
 
 
 class Blacklist(Declarative_Base):
-    """A system whose deposits no download gives out (deposits_util.blacklisted_systems):
-    by name, by journal SystemAddress, or both; at least one is set."""
+    """A system whose deposits only commanders with `gets_blacklisted` download
+    (deposits_util.blacklisted_systems): by name, by journal SystemAddress, or
+    both; at least one is set."""
     __tablename__ = 'blacklist'
 
     id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -321,7 +329,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.1.0'
+DB_VERSION = '2.2.0'
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
@@ -333,6 +341,8 @@ ADDED_COLUMNS = (('deposit', 'planet_radius', 'FLOAT'),
                  ('commander', 'deleted_time', 'DATETIME'),
                  ('commander', 'trial_until', 'DATETIME'),
                  ('commander', 'role_id', 'INTEGER REFERENCES role(id)'),
+                 ('commander', 'added_time', 'DATETIME'),
+                 ('commander', 'gets_blacklisted', 'BOOLEAN NOT NULL DEFAULT 0'),
                  ('deposit', 'terrain_id', 'INTEGER REFERENCES terrain(id)'))
 
 # 1.5.0 (#12, #13): (table, column) moved to role / terrain / system.address.

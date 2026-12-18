@@ -44,7 +44,7 @@ answer with `changes` (download).
 
 Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is logged in), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
-`Deposit` (one row per deposit), `Blacklist` (systems in no download), `UploadToken`, `Setting`.
+`Deposit` (one row per deposit), `Blacklist` (systems only for commanders with `gets_blacklisted`), `UploadToken`, `Setting`.
 
 
 ## deposits_server
@@ -67,7 +67,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_state(deposit)` | the values whose change raises `rev` (system address and journal body id included) |
 | `_address(deposit)` | the deposit's system address, or None |
 | `_journal_id(deposit)` | the deposit's journal body id, or None |
-| `changes(session, commander_id, after, deleted)` | download page: rows with `rev > after`, at most `PAGE`; deleted ones only with `deleted`, and in a full download only those deleted since it began; none of a blacklisted system |
+| `changes(session, commander_id, after, deleted)` | download page: rows with `rev > after`, at most `PAGE`; deleted ones only with `deleted`, and in a full download only those deleted since it began; those of a blacklisted system only for a commander with `gets_blacklisted` |
 | `_full` | commander id -> (`after` of the next page, highest rev at the start) of their full download (`after` 0 or above the highest rev); its later pages look like any other download, so this keeps the deleted ones out of them. Gone after a restart |
 | `_download_entry(deposit)` | one deposit as the download sends it; a deleted one without its Depleted mark, which the plugin would put on its bookmark of the kept duplicate |
 | `_number(value)` | int or finite float, not bool |
@@ -113,7 +113,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `same_spot(...)` | within 120 m; without a radius the same lat/lon to 4 decimals |
 | `get_or_add(session, model, name)` | row by name, added when missing |
 | `lookup(session, model, name)` | row by name or None, cached for the session |
-| `blacklisted_systems(session, entry_id)` | ids of the system rows the blacklist hides, by name (any case) or address; the one filter of every download |
+| `blacklisted_systems(session, entry_id)` | ids of the system rows the blacklist hides, by name (any case) or address; the one filter of every download, off for `gets_blacklisted` |
 | `top_rev(session)` | highest `rev`, 0 for none |
 | `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
 | `_copies()` | the db's copies in `backups/`, oldest first |
@@ -137,34 +137,38 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_log(message)` | INFO line of a change with the invited admin's name |
 | `home()` | GET /: status cards, backups |
 | `commanders_page(role)` | GET /commanders; `?role=admin`, `user` or `waiting` (key link not opened) |
-| `_crew_page(here_only, box, role)` | the commanders page with a box on top: the invite form, or the answer to a button |
-| `_invite_box(here_only, name, error)` | form for a new commander: name, `rights` (`full` / `trial`), `trial` |
-| `_here_only(request)` | admin page open under 127.0.0.1 / localhost: a link made there opens for nobody else |
-| `_hand_over(request, session, commander, note)` | box with a new one-time link to the key; with `_here_only` the key itself |
+| `_crew_page(box, role)` | the commanders page with a box on top: the invite form, or the answer to a button |
+| `_invite_box(name, error)` | form for a new commander: name, `rights` (`full` / `trial`), `trial` |
+| `_here_only(request)` | admin page open under 127.0.0.1 / localhost: a login or upload link made there opens for nobody else |
+| `_hand_over(session, commander, note)` | box with a new one-time link to the key, at `KEY_LINK_BASE` (`TEAM_URL` without `/submit`); without `TEAM_URL` the key itself |
 | `_role_filter(commanders, waiting, role)` | links All / Admins / Users / Link not opened |
 | `find(q, commander, state, since, medal)` | GET /deposits: search, grouped by system |
 | `add_commander(name, trial, rights)` | POST /commanders: add, hand over the key. `rights` `full` ignores `trial` (the form sends it anyway); `trial` without a date: 400; without `rights` `trial` counts |
-| `show_key(id)` | POST /commanders/{id}/key: folded *New key...*; with `_here_only` also the key; an admin's only for the main login |
+| `ask_new_key(id)` | POST /commanders/{id}/key: the question before `new_key`, shows no key; an admin's only for the main login |
 | `new_link(id)` | POST /commanders/{id}/link: another link to the same key while nobody opened the last one |
 | `new_key(id, old)` | POST /commanders/{id}/new-key: another key and a one-time link to it, the old one and its upload token end; `old` = first 8 characters of the key to replace, so a double click or a reload makes no second one |
-| `key_page(token)`, `use_key_link(token)` | GET / POST /key/{token}: page behind the link, needs no session. GET shows no key; its script sends the POST, which uses the link up and shows the key. A chat preview runs no script |
+| `key_page(token)`, `use_key_link(token)` | GET / POST /key/{token}: page behind the link, on the team server (`key_pages`, included by `deposits_server`), so the link does not name the admin page; needs no session. GET shows no key; its script sends the POST, which uses the link up and shows the key. A chat preview runs no script |
+| `_key_html(title, inner, status)` | such a page with the admin page's security headers |
 | `_once(who, more)` | the warning above every new one-time link |
 | `_copy(text)` | a key or link with a copy button; the scripts are allowed by hash in the CSP |
 | `set_active(id, active)` | POST /commanders/{id}/active: disable or enable |
 | `set_role(id, role)` | POST /commanders/{id}/role; main login only. To user: the admin login is removed |
+| `set_blacklisted(id, on)` | POST /commanders/{id}/blacklist: `gets_blacklisted`; switched on, `_send_again` for every blacklisted system |
 | `end_trial(id)` | POST /commanders/{id}/trial: allow the download now |
 | `delete_commander(id, confirm)` | POST /commanders/{id}/delete: needs the name typed |
 | `delete_one(id, back)` | POST /deposits/{id}/delete |
 | `delete_all(id, confirm)` | POST /commanders/{id}/delete-deposits: every deposit that commander spotted |
 | `blacklist()`, `_blacklist_page(name, address, error)`, `_blacklist_row(session, entry)` | GET /blacklist: form and list, with the number of live deposits each entry hides |
 | `blacklist_add(name, address)` | POST /blacklist: name, address or both |
-| `blacklist_remove(id)` | POST /blacklist/{id}/remove: deposits no other entry hides get a new `rev`, so plugins past their old one download them |
+| `blacklist_remove(id)` | POST /blacklist/{id}/remove: `_send_again` for the systems no other entry hides |
+| `_send_again(session, systems)` | a new `rev` for every deposit there, so plugins past their old one download them |
 | `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers for the control room |
 | `_crew(session)` | commanders, number of deleted ones, deposits spotted by each |
-| `_commander_card(c, spotted, now, login)` | one commander card; buttons only for what this admin may do |
-| `_login_state(login, now)` | admin login line on that card |
+| `_commander_row(c, spotted, now, login, link_end)` | two table rows of one commander: the columns, and `_commander_details`, shown while the name is unfolded; only what this admin may change |
+| `_badge(c, link_end, now)` | DISABLED, LINK NOT OPENED, LINK EXPIRED or TRIAL beside the name |
+| `_login_state(login, now)` | admin login line in those details |
 | `_invite_page(token, message, status)` | password form, folded the QR code and key; 404 page when the link is not valid |
 | `_logged_in(request, token)` | 303 to / with the session cookie |
 | `_release_line()` | banner text of the release check |

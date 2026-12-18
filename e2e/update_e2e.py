@@ -1,9 +1,10 @@
 """Update of a released server to this checkout, with its own deposits_update.py and install script.
 
-    python e2e/update_e2e.py        Windows, Python 3.13+, git tags v1.5.0, v1.6.2, v2.0.1, PyPI; about 3 min
+    python e2e/update_e2e.py        Windows, Python 3.13+, git tags v1.5.0, v1.6.2, v2.0.1, v2.1.2, PyPI; about 3 min
 
 How it can fail: the install script calls an older database current and the new server does not start;
-the upgrade loses a commander or a key; .env replaced; a second run upgrades again; install.sh
+the upgrade loses a commander, a key or a role; it makes up an added date or ticks
+Blacklist-System for commanders from before, or a new one gets no date; .env replaced; a second run upgrades again; install.sh
 differs from install.bat. install.sh runs in Git Bash, .venv/bin/python handing over to the Windows
 venv: real Linux (python3-venv, chmod, pid handling) is not covered.
 Writes e2e/out/update_e2e/report.txt.
@@ -50,7 +51,7 @@ def release_server(archive):
         def do_GET(self):
             if self.path == '/releases/latest':
                 self.send_response(302)
-                self.send_header('Location', '/releases/tag/v2.1.0')
+                self.send_header('Location', '/releases/tag/v2.2.0')
                 self.end_headers()
                 return
             self.send_response(200)
@@ -69,7 +70,9 @@ def release_server(archive):
 def state(db):
     with sqlite3.connect(db) as conn:
         version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchone()
-        people = conn.execute('SELECT name, access_key FROM commander ORDER BY id').fetchall()
+        statement = ('SELECT c.name, c.access_key, r.name FROM commander c '
+                     'JOIN role r ON r.id = c.role_id ORDER BY c.id')
+        people = conn.execute(statement).fetchall()
     conn.close()
     return version and version[0], people
 
@@ -104,7 +107,7 @@ def old_server(tag, name, env):
     subprocess.run([python, '-m', 'pip', 'install', '-q', '-r', 'requirements.txt'], cwd=folder, check=True)
     port = free_port()
     (folder / '.env').write_text(f'PORT={port}\nADMIN_PORT={free_port()}\nADMIN_PASSWORD=e2e-Update-x5Kq8\n')
-    for args in (['init'], ['add', 'E2E One'], ['add', 'E2E Two']):
+    for args in (['init'], ['add', 'E2E One', '--admin'], ['add', 'E2E Two']):
         subprocess.run([python, 'deposits_cli.py', *args], cwd=folder, env=env, check=True, capture_output=True)
     return folder, python, port
 
@@ -134,12 +137,26 @@ def update(tag, script, env, archive):
     run = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True, errors='replace')
     after = state(db)
     ok, why = starts(folder, env, port)
-    label = f'{tag} -> 2.1.0, {script}'
+    label = f'{tag} -> 2.2.0, {script}'
     check(f'{label}: exit 0, database upgraded, the new server starts',
-          run.returncode == 0 and before[0] != '2.1.0' and after[0] == '2.1.0' and ok,
+          run.returncode == 0 and before[0] != '2.2.0' and after[0] == '2.2.0' and ok,
           f'[exit {run.returncode}, {before[0]} -> {after[0]}] {why}')
-    check(f'{label}: both commanders with their keys, .env unchanged',
-          len(before[1]) == 2 and after[1] == before[1] and (folder / '.env').read_bytes() == settings)
+    check(f'{label}: both commanders with their keys and roles, .env unchanged',
+          [p[2] for p in before[1]] == ['admin', 'user'] and after[1] == before[1] and (folder / '.env').read_bytes() == settings)
+
+    with sqlite3.connect(db) as conn:
+        fresh = conn.execute('SELECT DISTINCT added_time, gets_blacklisted FROM commander').fetchall()
+    conn.close()
+    check(f'{label}: no made-up added date, Blacklist-System off', fresh == [(None, 0)], fresh)
+
+    subprocess.run([python, 'deposits_cli.py', 'add', 'E2E Three'], cwd=folder, env=env, check=True,
+                   capture_output=True)
+    with sqlite3.connect(db) as conn:
+        statement = ("SELECT added_time > datetime('now', '-5 minutes'), gets_blacklisted "
+                     "FROM commander WHERE name = 'E2E Three'")
+        new = conn.execute(statement).fetchall()
+    conn.close()
+    check(f'{label}: a commander added now has the date', new == [(1, 0)], new)
 
     again = subprocess.run(['cmd', '/c', str(folder / 'install.bat')] if script == 'install.bat' else command,
                            cwd=folder, env=env, capture_output=True, text=True, errors='replace')
@@ -156,7 +173,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if k not in ('DEPOSITS_ENV', 'DEPOSITS_DB', 'PID_FILE')}
     env |= {'TEAMSERVER_RELEASES': release_server(archive), 'PYTHONUTF8': '1'}
 
-    for tag, script in (('v2.0.1', 'install.bat'), ('v2.0.1', 'install.sh'),
+    for tag, script in (('v2.1.2', 'install.bat'), ('v2.0.1', 'install.bat'), ('v2.0.1', 'install.sh'),
                         ('v1.6.2', 'install.bat'), ('v1.5.0', 'install.bat'),
                         ('v1.6.2', 'install.sh'), ('v1.5.0', 'install.sh')):
         update(tag, script, env, archive)

@@ -21,8 +21,8 @@ FastAPI, Uvicorn, SQLAlchemy.
    A server without a screen (VPS, Pi): run `ssh -L 9001:127.0.0.1:9001 USER@SERVER` on your own
    PC, keep it open, and open the same address there.
 4. **Add your commanders.** Under Commanders type a name, pick what they may do and press
-   *Add and show key*. Send the key to that commander privately. With the admin page at an address
-   of its own the button is *Create one-time link*: send the link instead.
+   *Add and show key*. Send the key to that commander privately. With `TEAM_URL` set in `.env` (the
+   address from step 6) the button is *Create one-time link*: send the link instead.
 5. **Make it reachable over https** (see [Reach it from the internet](#reach-it-from-the-internet)).
 6. **Each commander** enters the server URL and their key in
    EDMC > File > Settings > RhinoSpotter. That is all on their side.
@@ -39,18 +39,23 @@ deposits and commanders, newest upload, database size, backups, *Back up now*.
 
 ![Commanders](docs/admin-commanders.png)
 
-**Commanders**: *Invite a commander* on top, then one card per commander; *All*, *Admins*, *Users* and,
+**Commanders**: *Invite a commander* on top, then a table with name, date added, role, *Blacklist-System* and
+key; *All*, *Admins*, *Users* and,
 while there are any, *Link not opened* filter the list.
-Only the main login can disable or delete an admin, or change a role.
+A click on a name unfolds the rest: deposits spotted, trial, admin login, *Disable*, *Delete...*. A badge beside the
+name says DISABLED, TRIAL or LINK NOT OPENED. Role and *Blacklist-System* are stored as soon as you change them.
+The date is missing (`-`) for commanders added before 2.2.0.
+Only the main login can change a role, or anything about an admin.
 
 | Button | What happens |
 |---|---|
-| Create one-time link | New commander: *Full member*, or *Trial: upload only* (below). You get a one-time link (24 h, *Copy* button) to send; it is shown only then, and you never see the key. Opened in a browser it shows the key once, with `TEAM_URL` from `.env` also the server address, each with a *Copy* button, and is dead; the preview of a chat does not use it up. The card says LINK NOT OPENED until they open it. |
+| Create one-time link | New commander: *Full member*, or *Trial: upload only* (below). You get a one-time link (24 h, *Copy* button) to send; it is shown only then, and you never see the key. It opens at the address in `TEAM_URL`, never at that of the admin page, and shows the key and the server address once, each with a *Copy* button; then it is dead. The preview of a chat does not use it up. The badge says LINK NOT OPENED until they open it. |
 | New link | While the link is not opened, or is too old: another one to the same key; the one before is dead. |
-| New key link... | Key lost, or seen by someone else: *New key...*, then *Replace the key* makes a new key and a link to it. The old key stops at once: the commander uploads and receives nothing until the new one is in their RhinoSpotter. Admins: main login only. |
-| Add and show key, show | In place of the links when the admin page is open on `127.0.0.1` / `localhost`, also through an SSH tunnel: nobody else could open a link made there, so you see the key and send it yourself. The log names who looked. |
+| New key | Key lost, or seen by someone else: after a question (*Replace the key*) a new key and a link to it. The old key stops at once: the commander uploads and receives nothing until the new one is in their RhinoSpotter. Admins: main login only. |
+| Add and show key | In place of the link while `TEAM_URL` is not set in `.env`: the server does not know the address for a link, so you see the new key once and send it yourself. The same after *New key*. A key is never shown again later. |
 | Disable / Enable | Disable stops their key at once (uploads refused). Their deposits stay for the team. Enable brings the same key back. |
-| Make admin / Make user | An admin can get a login for this page (*Login link*, see below); uploads and downloads are the same. |
+| Role | *user* or *admin*. An admin can get a login for this page (*Login link* under the name, see below); uploads and downloads are the same. Back to *user* ends that login. |
+| Blacklist-System | Ticked: this commander also gets the deposits in systems on the [*Blacklist*](#the-admin-page), those already stored with their next download. Not ticked any more: no further ones; what their RhinoSpotter has stays there. |
 | Delete... | Type the name to confirm. The key stops for good and the commander leaves the list. Their deposits stay, with their name. Adding the name again gives a new key. |
 | Allow download now | Ends a trial (below). |
 
@@ -73,11 +78,11 @@ Undo: restore a backup.
 
 ![Deposits](docs/admin-deposits.png)
 
-**Blacklist**: systems whose deposits no player gets, for example your core systems. Enter the system name
+**Blacklist**: systems whose deposits only commanders with *Blacklist-System* ticked get, for example your core systems. Enter the system name
 (any case), the system address (`SystemAddress` in the journal), or both: either one is enough to match.
 Enter the name whenever you know it: deposits from old plugins or an import may have no address.
-Uploads from there are still accepted and kept, but only admins see them (*Deposits* marks the system BLACKLISTED);
-not even the commander who uploaded one gets it back by download. A commander who already has such a deposit
+Uploads from there are still accepted and kept; on this page every admin sees them (*Deposits* marks the system BLACKLISTED);
+without the tick not even the commander who uploaded one gets it back by download. A commander who already has such a deposit
 keeps it, unmarked and without further updates: the server cannot take it back, so enter your systems before
 the first invitation.
 *Hidden* says *none yet* while nobody uploaded anything there: check the spelling. *Remove...* shares the
@@ -106,13 +111,13 @@ Your own commanders, deposits, admin logins and blacklist are replaced. Behind n
   and when `ADMIN_PASSWORD` or `ADMIN_TOTP` changes.
 - **Authenticator code** (recommended): a second step at login, see
   [below](#authenticator-code-totp).
-- **Further admins**: *Make admin* on a commander's card, then *Login link*. Send them the link
+- **Further admins**: set the role *admin* in the table, then *Login link* under the name. Send them the link
   privately: it works once, for 24 hours. Behind it they choose a password of their own; a code from an
   [authenticator app](#authenticator-code-totp) is optional for them. From then on they log in with commander name and password,
   and the code if they set one up. Without it a stolen password is enough to get in. Make the link at
   the address they will use, not through the SSH tunnel.
   They can do everything, deleting deposits and commanders included, except make links or backups,
-  change roles, and disable or delete admins: only the main login (`ADMIN_PASSWORD`) can. The server log names who changed what. *Disable*, *Make user*,
+  change roles, and disable or delete admins: only the main login (`ADMIN_PASSWORD`) can. The server log names who changed what. *Disable*, the role *user*,
   *Delete* or a new link end their login at once; a new link is also the way back after a lost phone.
 
 ### Authenticator code (TOTP)
@@ -209,7 +214,8 @@ manage.example.com {
 }
 ```
 
-Your commanders enter `https://spots.example.com/submit`. The second block also needs `ADMIN_TOTP` and
+Your commanders enter `https://spots.example.com/submit`; put the same address into `.env` as `TEAM_URL`, then
+one-time key links open there. A proxy that forwards only `/submit` must also forward `/key/`. The second block also needs `ADMIN_TOTP` and
 `ADMIN_PROXY=127.0.0.1` in `.env`, see [Admin page on the internet](#admin-page-on-the-internet).
 
 **Caddy on another machine of your network:** `<ip-host>` is the address of the team server,
@@ -306,6 +312,7 @@ needed stops the start with a message naming the key.
 | `LOG_DAYS`, `LOG_MB` | 14, 10 | Log: days kept (and files kept), MB per file; see [Log](#log) |
 | `LOG_DIR` | `logs` beside the server | Log folder, one per server |
 | `ADMIN_PASSWORD`, `ADMIN_HOST`, `ADMIN_PORT` | empty, 127.0.0.1, 9001 | Admin page |
+| `TEAM_URL` | empty | Address your commanders enter, `https://.../submit`. One-time key links open there, under `/key/`; empty: no links, you send the key yourself |
 | `ADMIN_TOTP`, `ADMIN_PROXY` | empty, empty | Authenticator key; address of the https proxy in front of the admin page |
 | `UPDATE_CHECK_DAYS` | 1 | Release check interval, days |
 
@@ -381,8 +388,8 @@ Each entry carries `id` (the server's row id), `spotted_by`, `terrain`, and
 `"features": ["deleted"]` (plugin 8.1.0) also gets deleted deposits, with
 `"deleted": true`; without it they are left out. A full download (`"after": 0`: new
 server URL, new key) leaves out those deleted before it began, on every page. A
-deleted deposit is sent without a Depleted mark. Deposits in a system on the *Blacklist* are in no
-download, deleted or not.
+deleted deposit is sent without a Depleted mark. Deposits in a system on the *Blacklist*, deleted or
+not, are only in the downloads of commanders with *Blacklist-System* ticked.
 
 ## Porting your own data into this server
 
@@ -511,7 +518,9 @@ CREATE TABLE commander (
     active       BOOLEAN NOT NULL,               -- 0: disabled
     role_id      INTEGER NOT NULL REFERENCES role (id),
     deleted_time DATETIME,                       -- set: deleted, hidden, key replaced
-    trial_until  DATETIME                        -- set: upload only until then; 9999-12-31: until allowed
+    trial_until  DATETIME,                       -- set: upload only until then; 9999-12-31: until allowed
+    added_time   DATETIME,                       -- NULL: added before 2.2.0
+    gets_blacklisted BOOLEAN NOT NULL DEFAULT 0  -- 1: downloads deposits in blacklisted systems, too
 );
 
 CREATE TABLE admin_login (                        -- admin page login of a commander with role admin
@@ -561,7 +570,7 @@ CREATE TABLE upload_token (
     expires      DATETIME NOT NULL
 );
 
-CREATE TABLE blacklist (                          -- systems in no download; name, address or both
+CREATE TABLE blacklist (                          -- systems only for gets_blacklisted; name, address or both
     id           INTEGER PRIMARY KEY,
     name         VARCHAR(100),                   -- any case
     address      INTEGER,                        -- journal SystemAddress
@@ -571,7 +580,7 @@ CREATE TABLE blacklist (                          -- systems in no download; nam
 CREATE TABLE setting (name VARCHAR(40) PRIMARY KEY, value VARCHAR(200) NOT NULL);   -- token_secret, db_version
 ```
 
-`setting` `db_version` is the release that last changed the schema (`2.1.0`);
+`setting` `db_version` is the release that last changed the schema (`2.2.0`);
 none in a db from before 1.5.0. In a db `upgrade` brought from an older release,
 `commander.role_id` and `deposit.terrain_id` are added columns: nullable in the
 DDL, filled by `upgrade`.

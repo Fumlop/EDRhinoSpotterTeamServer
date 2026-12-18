@@ -136,6 +136,7 @@ async def _lifespan(_app):
 
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 app.add_middleware(fastapi.middleware.gzip.GZipMiddleware, minimum_size=1000)
+app.include_router(deposits_admin.key_pages)
 
 WRITE_LOCK = deposits_util.WRITE_LOCK
 
@@ -422,7 +423,8 @@ def changes(session, commander_id, after, deleted=False):
     `after` above the highest rev (db replaced): from 0. Deleted rows count for the page and rev;
     listed with "deleted": true only when `deleted` (the request's "features" has "deleted"),
     else left out; a full download leaves them out, too (_full). Those in a blacklisted system
-    count the same way and are never listed, deleted or not.
+    count the same way and are listed, deleted or not, only for a commander with
+    `gets_blacklisted`.
     Details: docs/code.md#deposits_server
     """
     top = deposits_util.top_rev(session)
@@ -443,7 +445,12 @@ def changes(session, commander_id, after, deleted=False):
                  .order_by(Deposit.rev)
                  .limit(PAGE))
     rows = session.scalars(statement).all()
-    hidden = deposits_util.blacklisted_systems(session)
+
+    # Read after the rows: ticked in between, its new revs are either listed or still to come.
+    commander = session.get(deposits_orm.Commander, commander_id)
+    hidden = set()
+    if not commander.gets_blacklisted:
+        hidden = deposits_util.blacklisted_systems(session)
 
     out = [_download_entry(d) for d in rows
            if d.system_id not in hidden

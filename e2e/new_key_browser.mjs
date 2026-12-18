@@ -6,6 +6,8 @@
 // Ways it can fail: one wrong click replaces a key; the CSP blocks the scripts; the copy button copies
 // nothing or something else; the link shows no key, needs a click, or still opens the second time;
 // a chat preview uses it up; the trial's date can be picked without Trial; two buttons out of place;
+// the commanders table needs a second click to store role or box, loses them on reload, scrolls sideways at 1440 px, shows a
+// key, or the name does not unfold the buttons;
 // a long name on the Deposits page moves the columns of its system or its count, runs over the
 // next column or wraps below 34 (body) and 20 (commander) characters; Delete wraps. Not covered: other browsers, a phone, https.
 import { spawn } from 'node:child_process';
@@ -18,7 +20,6 @@ const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const OUT = path.join(REPO, 'e2e', 'out', 'new_key_browser');
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const PASSWORD = 'e2e-Browser-u3Wm7Kx';
-const TEAM_URL = 'https://team.example/submit';
 const lines = [];
 let failed = 0;
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -38,6 +39,8 @@ const until = async (what, test) => {
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 const [port, adminPort, cdp] = [await freePort(), await freePort(), await freePort()];
+// The team server has another address than the admin page: key links open there.
+const team = `http://team.test:${port}`, TEAM_URL = `${team}/submit`;
 fs.writeFileSync(path.join(OUT, 'run.env'), `ADMIN_PASSWORD=${PASSWORD}\nADMIN_PORT=${adminPort}\nTEAM_URL=${TEAM_URL}\n`);
 const server = spawn(path.join(REPO, '.venv/Scripts/python.exe'),
   ['-m', 'uvicorn', 'deposits_server:app', '--host', '127.0.0.1', '--port', port], {
@@ -45,9 +48,9 @@ const server = spawn(path.join(REPO, '.venv/Scripts/python.exe'),
     env: { ...process.env, DEPOSITS_ENV: path.join(OUT, 'run.env'), DEPOSITS_DB: path.join(OUT, 'run.db'), PID_FILE: path.join(OUT, 's.pid'),
       LOG_DIR: path.join(OUT, 'logs'), TEAMSERVER_RELEASES: 'http://127.0.0.1:9' } });
 const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', `--remote-debugging-port=${cdp}`, `--user-data-dir=${path.join(OUT, 'profile')}`,
-  '--window-size=2200,800', '--host-resolver-rules=MAP manage.test 127.0.0.1', 'about:blank'], { stdio: 'ignore' });
+  '--window-size=2200,800', '--host-resolver-rules=MAP manage.test 127.0.0.1, MAP team.test 127.0.0.1', 'about:blank'], { stdio: 'ignore' });
 const admin = `http://127.0.0.1:${adminPort}`;
-// For the browser the admin page has an address of its own: under 127.0.0.1 it makes no links.
+// For the browser the admin page has an address of its own.
 const site = `http://manage.test:${adminPort}`;
 
 try {
@@ -115,36 +118,34 @@ try {
   await boss.click('button', 'Create one-time link');
   const invite = await boss.code();
   await boss.shot('0-link');
-  const badge = () => boss.run("document.querySelector('.card .badge').textContent");
+  const badge = () => boss.run("document.querySelector('.who .badge')?.textContent ?? 'ACTIVE'");
   const waits = await badge();
   const newcomer = await person();
   await newcomer.go(invite);
   await sleep(500);
   const first = await newcomer.code();
   await boss.go(`${site}/commanders`);
-  check('0 new commander: a link, no key on the admin page; the card waits until they open it; their key works', /\/key\/[\w-]{43}$/.test(invite)
+  check('0 new commander: a link at the team server, no key on the admin page; LINK NOT OPENED until they open it; their key works', invite.startsWith(`${team}/key/`) && /\/key\/[\w-]{43}$/.test(invite)
     && waits === 'LINK NOT OPENED' && await badge() === 'ACTIVE' && await submit(first) === 200, waits);
-  const onCard = await visible(boss, 'Replace the key') || (await boss.text()).includes('New key...');
+  const onCard = await visible(boss, 'Replace the key');
   boss.clicks = 0;
-  await boss.click('button', 'New key link...');
-  const beforeOpen = await visible(boss, 'Replace the key');
-  await boss.click('summary', 'New key...');
+  await boss.click('button', 'New key');
   await boss.shot('1-question');
-  check('1 nothing to replace a key on the card; on the key page it is folded; the old key still works before the last click',
-    !onCard && !beforeOpen && await visible(boss, 'Replace the key') && await submit(first) === 200);
+  check('1 New key in the list only asks; the question shows no key; the old key still works before the last click',
+    !onCard && !/[0-9a-f]{64}/.test(await boss.run('document.documentElement.outerHTML')) && await visible(boss, 'Replace the key') && await submit(first) === 200);
   check('1 wide window: the button is below the warning, at its left edge', await boss.run(`(() => {
-    const text = document.querySelector('details.del p').getBoundingClientRect(), button = document.querySelector('details.del button').getBoundingClientRect();
+    const text = document.querySelector('form.box p').getBoundingClientRect(), button = document.querySelector('form.box button').getBoundingClientRect();
     return button.top >= text.bottom && button.left === text.left; })()`));
   await boss.click('button', 'Replace the key');
   const link = await boss.code();
   await boss.shot('2-link');
-  check('2 three clicks from the card: a link, not the key; the old key is dead', boss.clicks === 3 && /\/key\/[\w-]{43}$/.test(link)
+  check('2 two clicks from the list: a link, not the key; the old key is dead', boss.clicks === 2 && /\/key\/[\w-]{43}$/.test(link)
     && !/[0-9a-f]{64}/.test(await boss.run('document.documentElement.outerHTML')) && await submit(first) === 401, `${boss.clicks} clicks`);
   await watchCopy(boss);
   await boss.click('button', 'Copy');
   check('3 Copy takes exactly the link and says Copied', await boss.run('window.taken') === link && await visible(boss, 'Copied'));
 
-  const preview = await (await fetch(link.replace(site, admin), { headers: { 'User-Agent': 'Discordbot/2.0' } })).text();
+  const preview = await (await fetch(link.replace(team, `http://127.0.0.1:${port}`), { headers: { 'User-Agent': 'Discordbot/2.0' } })).text();
   const pilot = await person();
   await pilot.go(link);
   await sleep(500);
@@ -163,6 +164,35 @@ try {
   for (const who of [other, pilot]) { await who.go(link); ended.push(/link not valid/i.test(await who.text())); }
   await other.shot('4-dead-link');
   check('6 opened again, by someone else and by the same person: not valid', ended.every(Boolean), ended.join());
+  // The table: name unfolds the rest; role and Blacklist-System are sent on change.
+  await boss.go(`${site}/commanders`);
+  const table = () => boss.run(`({ head: [...document.querySelectorAll('.crew th')].map(e => e.textContent).join(), role: document.querySelector('.crew select').value,
+    ticked: document.querySelector('.crew input[type=checkbox]').checked, open: document.querySelector('.fold').checkVisibility(),
+    wide: document.querySelector('.crew').scrollWidth > document.querySelector('.crew').clientWidth })`);
+  await boss.size(1440, 800);
+  const closed = await table();
+  await boss.click('.who b', 'CMDR Wren Halvardson');
+  const unfolded = await table();
+  const inside = await visible(boss, 'Disable');
+  await boss.shot('4-table');
+  await boss.click('.crew input[type=checkbox]', '');
+  const ticked = await table();
+  await boss.run("(() => { const s = document.querySelector('.crew select'); s.value = 'admin'; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
+  await sleep(900);
+  const promoted = await table();
+  const shows = /[0-9a-f]{64}/.test(await boss.run('document.documentElement.outerHTML')) || (await boss.text()).includes(first.slice(0, 4) + '...');
+  await boss.click('.who b', 'CMDR Wren Halvardson');
+  const loginLink = await visible(boss, 'Login link');
+  await boss.shot('4-table-admin');
+  await boss.run("(() => { const s = document.querySelector('.crew select'); s.value = 'user'; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
+  await sleep(900);
+  await boss.click('.crew input[type=checkbox]', '');
+  await boss.go(`${site}/commanders`);
+  const back = await table();
+  check('10 table: five columns, no sideways scrolling at 1440 px; a click on the name unfolds the buttons; box and role are stored on change, there and back, without another click; no key on it',
+    closed.head === 'Name,Added,Role,Blacklist-System,Key' && !closed.open && !closed.wide && unfolded.open && inside && !closed.ticked && ticked.ticked
+    && closed.role === 'user' && promoted.role === 'admin' && promoted.ticked && loginLink && !shows && back.role === 'user' && !back.ticked, JSON.stringify([closed, ticked, promoted, back]));
+  await boss.size(2200, 800);
   check('7 the browser blocked nothing (CSP)', blocked.length === 0, blocked.join(' | '));
   // Deposits page: short and long names. [system, body, material, rigs, longitude]
   const spots = [['Eme', 'Eme 5 b', 'Ruby', 6, 1], ['Col 285 Sector QD-I c10-16', 'Col 285 Sector QD-I c10-16 ABC 1 c', 'Low Temp Diamonds', 3, -123.4567],
