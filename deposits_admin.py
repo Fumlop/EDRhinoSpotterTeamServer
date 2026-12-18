@@ -7,6 +7,7 @@ an https proxy named in ADMIN_PROXY, with ADMIN_TOTP.
 """
 import asyncio
 import base64
+import bisect
 import contextvars
 import datetime
 import hashlib
@@ -65,6 +66,13 @@ MEDALS = {4: 'bronze', 5: 'silver', 6: 'gold'}
 
 # Choices for "Team download" when adding a commander, d.
 TRIAL_DAYS = (3, 7, 14, 30, 90)
+
+# Ranges of the chart on the control room: (bars, width of one; None: calendar months, text).
+SPOT_SPANS = {'12m': (12, None, '12 months'),
+              '6m': (26, datetime.timedelta(days=7), '6 months'),
+              '3m': (13, datetime.timedelta(days=7), '3 months'),
+              '1m': (30, datetime.timedelta(days=1), '30 days'),
+              '1d': (24, datetime.timedelta(hours=1), '24 hours')}
 
 logger = logging.getLogger('deposits_server')
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -249,6 +257,23 @@ p { margin: 0; }
 .filter a { padding: 6px 12px; border: 1px solid var(--edge); color: var(--soft);
   text-decoration: none; }
 .filter a.on { background: var(--accent); border-color: var(--accent); color: #14181d; }
+.bar .filter { margin: 0 0 0 auto; }
+.chart { padding: 24px 16px 8px 56px; }
+.plot { position: relative; display: flex; height: 160px; margin-bottom: 28px;
+  border-bottom: 1px solid var(--edge); }
+.plot i { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line);
+  font: 11px/1 var(--mono); color: var(--dim); }
+.plot i span { position: absolute; right: 100%; top: -6px; padding-right: 8px; }
+.col { position: relative; flex: 1; display: flex; align-items: flex-end; padding: 0 1px; }
+.col b { flex: 1; max-width: 48px; margin: 0 auto; min-height: 2px; background: var(--accent);
+  border-radius: 3px 3px 0 0; }
+.col:hover b, .col:focus b { background: #ffc777; } .col:focus { outline: 0; }
+.col small { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  font: 11px/1 var(--mono); color: var(--dim); white-space: nowrap; }
+.col:hover::after, .col:focus::after { content: attr(data-tip); position: absolute; z-index: 1;
+  bottom: 100%; left: 0; padding: 4px 8px; background: var(--bg); border: 1px solid var(--edge);
+  font-size: 12px; white-space: nowrap; pointer-events: none; }
+.col.late::after { left: auto; right: 0; }
 .more summary { cursor: pointer; color: var(--accent); padding: 8px 0; }
 .more > * { margin-bottom: 12px; } .more input { width: 100%; }
 .login > p { margin-top: 12px; } .login form { display: flex; flex-direction: column; gap: 8px; }
@@ -644,6 +669,40 @@ def _home_counts(session):
     return live, deleted, newest
 
 
+def _spot_edges(span, now):
+    """Start of every bar of a SPOT_SPANS range, oldest first, then the end of the newest (UTC).
+    The newest bar holds `now`."""
+    bars, width, _ = SPOT_SPANS[span]
+    if width is None:
+        month = now.year * 12 + now.month
+        return [datetime.datetime((m - 1) // 12, (m - 1) % 12 + 1, 1)
+                for m in range(month - bars + 1, month + 2)]
+
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    if width < datetime.timedelta(days=1):
+        end = hour + width
+    else:
+        end = hour.replace(hour=0) + datetime.timedelta(days=1)
+
+    return [end - width * n for n in range(bars, -1, -1)]
+
+
+def _spot_counts(session, edges):
+    """Live deposits per bar, by the time they were marked (None: uploaded)."""
+    Deposit = deposits_orm.Deposit
+    scouted = sa.func.coalesce(Deposit.marked_time, Deposit.uploaded_time)
+    statement = (sa.select(scouted)
+                 .where(Deposit.deleted_time.is_(None))
+                 .where(scouted >= edges[0])
+                 .where(scouted < edges[-1]))
+
+    counts = [0] * (len(edges) - 1)
+    for moment in session.scalars(statement):
+        counts[bisect.bisect_right(edges, moment) - 1] += 1
+
+    return counts
+
+
 def _crew(session):
     """(commanders not deleted, by name; deleted commanders; {commander id: live deposits
     spotted})."""
@@ -840,10 +899,69 @@ def _migration_section():
             f'</form></div>{table}</section>')
 
 
+def _scale_top(most):
+    """Top of the chart's scale: even, at least `most`, with a round half."""
+    size = 1
+    while True:
+        for step in (2, 4, 6, 8, 10):
+            if step * size >= most:
+                return step * size
+        size *= 10
+
+
+def _spots_section(span, edges, counts):
+    """Control room: bars of the spots scouted, filter links, the same numbers as a table."""
+    width = SPOT_SPANS[span][1]
+    names, ticks = [], []
+    for start, end in zip(edges, edges[1:]):
+        if width is None:
+            names.append(f'{start:%Y-%m}')
+            ticks.append(f'{start:%Y-%m}')
+        elif width < datetime.timedelta(days=1):
+            names.append(f'{start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC')
+            ticks.append(f'{start:%H:%M}')
+        else:
+            last = end - datetime.timedelta(days=1)
+            names.append(f'{start:%Y-%m-%d}' + (f' to {last:%Y-%m-%d}' if last > start else ''))
+            ticks.append(f'{start:%m-%d}')
+
+    top = _scale_top(max(counts))
+    every = math.ceil(len(counts) / 12)
+    columns = ''
+    for n, count in enumerate(counts):
+        bar = f'<b style="height:{count / top:.1%}"></b>' if count else ''
+        tick = f'<small>{ticks[n]}</small>' if (len(counts) - 1 - n) % every == 0 else ''
+        late = ' late' if n >= len(counts) / 2 else ''
+        columns += (f'<div class="col{late}" tabindex="0" '
+                    f'data-tip="{_plural(count, "spot")} · {names[n]}">{bar}{tick}</div>')
+
+    links = ''
+    for value in SPOT_SPANS:
+        here = ' class="on" aria-current="true"' if value == span else ''
+        links += f'<a href="/?spots={value}#spots"{here}>{value}</a>'
+
+    rows = ''.join(f'<tr><td class="mono">{_when(start)}</td><td class="mono">{_when(end)}</td>'
+                   f'<td class="mono">{count}</td></tr>'
+                   for start, end, count in zip(edges, edges[1:], counts))
+
+    return f"""<section id="spots"><div class="bar"><h2>Spots scouted</h2>
+<span class="dim"><b id="spots-total">{sum(counts)}</b> in the last {SPOT_SPANS[span][2]},
+by the time they were marked (UTC)</span>
+<div class="filter" aria-label="Range">{links}</div></div>
+<div class="panel chart"><div class="plot"><i style="top:0"><span>{top}</span></i>
+<i style="top:50%"><span>{top // 2}</span></i>{columns}</div>
+<details class="more"><summary>As a table</summary><table>
+<tr><th>From</th><th>To</th><th>Spots</th></tr>{rows}</table></details></div></section>"""
+
+
 @app.get('/')
-def home():
+def home(spots: str = '3m'):
+    span = spots if spots in SPOT_SPANS else '3m'
+    edges = _spot_edges(span, _now())
+
     with deposits_orm.SessionFactory() as session:
         live, deleted, newest = _home_counts(session)
+        spot_counts = _spot_counts(session, edges)
         commanders, _, _ = _crew(session)
 
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
@@ -890,6 +1008,7 @@ def home():
 <div class="card stat"><span class="label">Last backup</span><span id="last-backup">{last}</span>
 {backup_now}</div>
 </div>
+{_spots_section(span, edges, spot_counts)}
 <section id="backups"><div class="bar"><h2>Backups</h2>
 <span class="dim">The server backs up at start and every 24 h; 14 are kept.
 Undo a delete: restore one.</span></div>
