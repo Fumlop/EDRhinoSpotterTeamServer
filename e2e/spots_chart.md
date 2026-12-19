@@ -1,4 +1,4 @@
-# E2E: chart of the spots scouted on the control room (2.3.0)
+# E2E: chart of the spots scouted on the control room (2.3.0, numbers on the bars 2.4.0)
 
 Harness: `e2e/spots_chart_e2e.py`, under 1 min, no network, no plugin: EDMC may run. A real uvicorn
 process on a scratch db; deposits go in by `POST /submit`, the chart is read from the admin page.
@@ -18,6 +18,8 @@ The chart counts live deposits by `marked_time` (no mark time: `uploaded_time`),
 - An offset in the mark time is ignored (counted in local time). Check 4 (one is sent with +02:00).
 - A mark time in the future (clock of the player's PC; the server takes up to 24 h) breaks the chart, or is
   counted in a bar that does not cover it. Check 4 (one is sent 20 h ahead).
+- The number on a bar, its spoken text, its hover text and its height do not say the same. Every chart read:
+  a difference ends the run as FAIL. The edges are read from the hover text, so a wrong text fails 2 to 4.
 - Deleted deposits are counted. Check 5.
 - The range in the address is made up or markup: error page, or the text gets into the page. Check 6.
 - The wrong filter link is marked, or the default is not 3m. Checks 2, 6.

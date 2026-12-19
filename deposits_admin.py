@@ -5,7 +5,6 @@ default 127.0.0.1:9001, only when ADMIN_PASSWORD (12+ characters) is set. Login 
 deposits_login. Plain http: 127.0.0.1, a LAN address or an SSH tunnel; on the internet only behind
 an https proxy named in ADMIN_PROXY, with ADMIN_TOTP.
 """
-import asyncio
 import base64
 import bisect
 import contextvars
@@ -30,8 +29,8 @@ import uvicorn
 
 import deposits_config
 import deposits_login
-import deposits_migration
 import deposits_orm
+import deposits_stats
 import deposits_update
 import deposits_util
 
@@ -67,6 +66,15 @@ MEDALS = {4: 'bronze', 5: 'silver', 6: 'gold'}
 # Choices for "Team download" when adding a commander, d.
 TRIAL_DAYS = (3, 7, 14, 30, 90)
 
+# Age, s, from which the newest backup counts as missing: 1 h for a slow one.
+BACKUP_LATE_S = (deposits_util.BACKUP_HOURS + 1) * 3600
+
+# Statistics page: materials with fewer spots get no bar, shares of 4 spots say nothing.
+BAR_MIN = 5
+
+# Statistics page: what the parts of a bar stand for, by rig count - 1.
+RIG_PARTS = ('1 rig', '2 rigs', '3 rigs', '4 rigs, bronze', '5 rigs, silver', '6+ rigs, gold')
+
 # Ranges of the chart on the control room: (bars, width of one; None: calendar months, text).
 SPOT_SPANS = {'12m': (12, None, '12 months'),
               '6m': (26, datetime.timedelta(days=7), '6 months'),
@@ -82,9 +90,6 @@ key_pages = fastapi.APIRouter()
 
 # Who sends the request, set by guard: '' main login, else the commander's name.
 _admin = contextvars.ContextVar('admin')
-
-# One database upload at a time: each may take MAX_FILE in /tmp (memory on some systems) and on disk.
-_upload_slot = asyncio.Lock()
 
 # Copy button of _copy. execCommand: navigator.clipboard is missing on plain http (LAN address).
 COPY_JS = """
@@ -125,14 +130,17 @@ HEADERS = {
 
 STYLE = """
 :root { color-scheme: dark; --bg: #0e1114; --panel: #161b21; --side: #12161b;
-  --line: #232a33; --edge: #3a4654;
+  --line: #232a33; --edge: #768394;
   --text: #e8e6e1; --soft: #c9ced6; --dim: #8c96a3; --accent: #f0a43a; --ok: #7fd9a0;
-  --okbg: #1e3a2a; --warnbg: #3e2a1a; --bad: #ff8a7a; --badedge: #6b2f28;
+  --okbg: #1e3a2a; --warnbg: #3e2a1a; --bad: #ff8a7a; --badedge: #b5574c;
   --mono: Consolas, "Cascadia Mono", monospace; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text);
   font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
 a { color: var(--accent); } a:hover { color: #ffc777; }
+:focus-visible { outline: 3px solid #8fd3ff; outline-offset: 2px; }
+.skip { position: absolute; left: 8px; top: -80px; z-index: 2; padding: 10px 16px;
+  background: var(--text); color: var(--bg); } .skip:focus { top: 8px; }
 .shell { display: flex; flex-wrap: wrap; min-height: 100vh; }
 .side { flex: 1 1 200px; max-width: 100%; background: var(--side);
   border-right: 1px solid var(--line); padding: 24px 16px;
@@ -165,7 +173,7 @@ section { display: flex; flex-direction: column; gap: 12px; }
 .bad { color: var(--bad); font-weight: 600; } .warn { color: var(--accent); font-weight: 600; }
 .clip { overflow-wrap: anywhere; }
 .crew { overflow-x: auto; padding: 8px 16px; }
-.crew input[type=checkbox] { display: block; width: 18px; height: 18px; min-height: 0; margin: 0;
+.crew input[type=checkbox] { display: block; width: 24px; height: 24px; min-height: 0; margin: 0;
   accent-color: var(--accent); }
 .who { min-width: 200px; } .who b { overflow-wrap: anywhere; }
 .who summary { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer;
@@ -187,13 +195,10 @@ button { font: 500 13px "Segoe UI", system-ui, sans-serif; min-height: 36px; pad
 button:hover { border-color: var(--soft); color: var(--text); }
 button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent);
   font-weight: 600; }
-input[type=file] { padding: 6px 10px; }
 button.ghost { color: var(--accent); border-color: var(--accent); }
 button.danger { color: var(--bad); border-color: var(--badedge); }
 input, select { font: 14px "Segoe UI", system-ui, sans-serif; min-height: 36px; padding: 0 10px;
   background: var(--bg); color: var(--text); border: 1px solid var(--edge); max-width: 100%; }
-input:focus, select:focus, button:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--accent); outline-offset: 1px; }
 details.del summary { list-style: none; display: inline-flex; align-items: center;
   min-height: 36px; padding: 0 12px;
   color: var(--bad); border: 1px solid var(--badedge); cursor: pointer; }
@@ -238,7 +243,8 @@ tr.dim td { color: var(--dim); } td form { margin: 0; }
 .box .key code { flex: 1 1 300px; min-width: 0; padding: 8px 12px; background: var(--bg); }
 .box label > b, legend { display: block; margin-bottom: 6px; font-weight: 600; }
 .box input[name=name] { width: 340px; }
-.choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px;
+.choice { display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   margin: 0; padding: 0; border: 0; }
 .choice label { display: grid; grid-template-columns: 20px 1fr; gap: 0 10px; padding: 12px 14px;
   border: 1px solid var(--edge); background: var(--bg); cursor: pointer; }
@@ -258,22 +264,65 @@ p { margin: 0; }
   text-decoration: none; }
 .filter a.on { background: var(--accent); border-color: var(--accent); color: #14181d; }
 .bar .filter { margin: 0 0 0 auto; }
-.chart { padding: 24px 16px 8px 56px; }
-.plot { position: relative; display: flex; height: 160px; margin-bottom: 28px;
+/* Reversed: a chart wider than the window opens at its newest bar. */
+.chart { display: flex; flex-direction: row-reverse; overflow-x: auto; padding: 40px 16px 8px; }
+.plot { position: relative; flex: 1 0 auto; display: flex; height: 160px; margin-bottom: 28px;
   border-bottom: 1px solid var(--edge); }
-.plot i { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line);
-  font: 11px/1 var(--mono); color: var(--dim); }
-.plot i span { position: absolute; right: 100%; top: -6px; padding-right: 8px; }
-.col { position: relative; flex: 1; display: flex; align-items: flex-end; padding: 0 1px; }
+.plot.many { min-width: 900px; }
+.col { position: relative; flex: 1 1 0; display: flex; align-items: flex-end; padding: 0 1px; }
 .col b { flex: 1; max-width: 48px; margin: 0 auto; min-height: 2px; background: var(--accent);
   border-radius: 3px 3px 0 0; }
-.col:hover b, .col:focus b { background: #ffc777; } .col:focus { outline: 0; }
+.col:hover b { background: #ffc777; }
+.col span { position: absolute; left: 50%; transform: translate(-50%, -3px);
+  font: 600 13px/1 "Segoe UI", system-ui, sans-serif; }
 .col small { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%);
   font: 11px/1 var(--mono); color: var(--dim); white-space: nowrap; }
-.col:hover::after, .col:focus::after { content: attr(data-tip); position: absolute; z-index: 1;
-  bottom: 100%; left: 0; padding: 4px 8px; background: var(--bg); border: 1px solid var(--edge);
-  font-size: 12px; white-space: nowrap; pointer-events: none; }
+.col:hover::after { content: attr(data-tip); position: absolute; z-index: 1;
+  bottom: calc(100% + 8px); left: 0; padding: 4px 8px; background: var(--bg);
+  border: 1px solid var(--edge); font-size: 12px; white-space: nowrap; pointer-events: none; }
 .col.late::after { left: auto; right: 0; }
+.fod { padding: 1px 8px; background: var(--accent); color: #14181d; font-weight: 700;
+  letter-spacing: 0; }
+.stat.day { border-color: var(--accent); } .day b { font-size: 22px; line-height: 1.2; }
+.alarm { border: 2px solid var(--bad); } .alarm form { margin-left: auto; }
+.alarm .lamp { background: var(--bad); border-radius: 0; }
+.folded > summary { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline;
+  padding: 12px 16px; cursor: pointer; list-style: none; }
+.folded > summary::-webkit-details-marker { display: none; }
+.folded > summary::before { content: "\\25B8"; font-family: var(--mono); color: var(--accent); }
+.folded[open] > summary::before { content: "\\25BE"; }
+.folded > div { display: grid; gap: 12px; justify-items: start; padding: 0 16px 16px;
+  overflow-x: auto; }
+.finds { list-style: none; margin: 0; padding: 4px 16px; }
+.finds li { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 9px 0;
+  border-top: 1px solid var(--line); overflow-wrap: anywhere; } .finds li:first-child { border: 0; }
+.finds li > :first-child { flex: 2 1 250px; } .finds li > :nth-child(2) { flex: 2 1 220px; }
+.finds li > :nth-child(3) { flex: 0 0 120px; } .finds li > :last-child { flex: 0 0 84px; }
+/* 1 to 3 rigs: steps of one blue. 4, 5, 6 and more: bronze, silver, gold. */
+.r1 { background: #31588f; color: #fff; } .r2 { background: #4a8ad0; color: var(--bg); }
+.r3 { background: #8abff5; color: var(--bg); } .r4 { background: #d9722c; color: var(--bg); }
+.r5 { background: #f4f4f2; color: var(--bg); } .r6 { background: #ffc61a; color: var(--bg); }
+.dot { display: inline-block; width: 12px; height: 12px; margin-right: 8px; border-radius: 50%; }
+.stats { gap: 24px; padding: 24px; font-size: 15px; }
+.heads { display: flex; flex-wrap: wrap; gap: 12px 48px; } .heads p { display: grid; }
+.heads b { font: 600 32px/1.1 var(--mono); }
+.rigkey { display: flex; flex-wrap: wrap; gap: 6px 20px; color: var(--soft); font-size: 14px; }
+.share { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.share li { display: grid; grid-template-columns: 170px 48px minmax(0, 1fr); gap: 12px;
+  align-items: center; }
+.share li > b { text-align: right; } .parts { display: flex; gap: 2px; height: 28px; }
+.parts i { position: relative; min-width: 24px; display: grid; place-items: center;
+  font: 600 14px/1 "Segoe UI", system-ui, sans-serif; border-radius: 3px; }
+.parts i:hover::after { content: attr(data-tip); position: absolute; z-index: 1;
+  bottom: calc(100% + 6px); left: 0; padding: 4px 8px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--edge); font-size: 12px; white-space: nowrap; pointer-events: none; }
+.parts i:nth-last-child(-n+2):not(:first-child):hover::after { left: auto; right: 0; }
+@media (max-width: 600px) {
+  main { padding: 24px 16px; } .stats { padding: 16px; } .heads { gap: 12px 28px; }
+  .col small { display: none; } .many .col small,
+  .col:nth-last-child(4n+1) small { display: block; }
+  .share li { grid-template-columns: minmax(0, 1fr) auto; } .parts { grid-column: 1 / 3; }
+  .parts i { min-width: 20px; } }
 .more summary { cursor: pointer; color: var(--accent); padding: 8px 0; }
 .more > * { margin-bottom: 12px; } .more input { width: 100%; }
 .login > p { margin-top: 12px; } .login form { display: flex; flex-direction: column; gap: 8px; }
@@ -286,7 +335,8 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
         '<path d="M12 2v20M4 7l16 10M20 7L4 17"/></svg>')
 
 NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/deposits', 'Deposits'),
-       ('/blacklist', 'Blacklist'), ('/#backups', 'Backups'))
+       ('/statistics', 'Statistics'), ('/blacklist', 'Blacklist'),
+       ('/?show=backups#backups', 'Backups'))
 
 
 def _local(host):
@@ -366,16 +416,7 @@ def _text(message, status):
     return fastapi.responses.PlainTextResponse(message, status)
 
 
-def _is_upload(request):
-    """Whether the request sends a file to a valid upload link: only then a large body is read,
-    and the link alone is enough (curl sends no Origin)."""
-    path = request.scope['path']
-
-    return (request.method == 'POST' and path.startswith('/migrate/')
-            and deposits_migration.is_open(path[len('/migrate/'):]))
-
-
-def _refusal(request, upload):
+def _refusal(request):
     """(message, status) for a request that gets no page, None when it may go on."""
     error = deposits_login.proxy_error(request)
     if error:
@@ -388,14 +429,10 @@ def _refusal(request, upload):
     if not (length.isascii() and length.isdigit()) or 'transfer-encoding' in request.headers:
         return 'Content-Length required', 411
 
-    if upload and _upload_slot.locked():
-        return 'Another upload is running: try again in a minute.', 409
+    if int(length) > MAX_FORM:
+        return f'Form over {MAX_FORM} bytes', 413
 
-    most = deposits_migration.MAX_FILE if upload else MAX_FORM
-    if int(length) > most:
-        return f'Form over {most} bytes', 413
-
-    if not upload and not _same_origin(request):
+    if not _same_origin(request):
         return 'Refused: form not sent from this admin page.', 403
 
     return None
@@ -404,16 +441,14 @@ def _refusal(request, upload):
 @app.middleware('http')
 async def guard(request, call_next):
     """Proxy rules, form size, same-origin POSTs, session, security headers on every answer.
-    Without a session only /login and one-time links (login, database upload).
+    Without a session only /login and one-time login links.
     Details: docs/code.md#deposits_admin
     """
-    upload = _is_upload(request)
-    refused = _refusal(request, upload)
+    refused = _refusal(request)
 
     # Not request.url.path: that one is parsed from the Host header, too.
     path = request.scope['path']
-    links = ('/invite/', '/migrate/')
-    is_open = path in ('/login', '/login/code') or path.startswith(links)
+    is_open = path in ('/login', '/login/code') or path.startswith('/invite/')
     who = None
 
     if not refused and not is_open:
@@ -422,9 +457,6 @@ async def guard(request, call_next):
 
     if refused:
         response = _text(*refused)
-    elif upload:
-        async with _upload_slot:
-            response = await call_next(request)
     elif is_open or who is not None:
         response = await call_next(request)
     else:
@@ -468,6 +500,11 @@ def _plural(count, word):
     return f'{count} {word}{"s" if count != 1 else ""}'
 
 
+def _heads(*names):
+    """Head row of a table."""
+    return '<tr>' + ''.join(f'<th scope="col">{name}</th>' for name in names) + '</tr>'
+
+
 def _html(title, inner, status=200):
     """Whole HTML document around `inner`."""
     return fastapi.responses.HTMLResponse(
@@ -480,16 +517,18 @@ def _html(title, inner, status=200):
 def _page(title, body, here=''):
     """Whole page: side bar with NAV (`here` = the href marked current), `title` as h1,
     then `body`."""
-    links = ''.join(f'<a href="{href}"{" class=on" if href == here else ""}>{label}</a>'
+    current = ' class="on" aria-current="page"'
+    links = ''.join(f'<a href="{href}"{current if href == here else ""}>{label}</a>'
                     for href, label in NAV)
 
     return _html(title, (
+        f'<a class="skip" href="#main">Skip to content</a>'
         f'<div class="shell"><aside class="side"><div class="brand">{LOGO}'
         f'<div><b>RHINOSPOTTER</b>'
         f'<span>team server {_e(deposits_update.VERSION)}</span></div></div>'
         f'<nav aria-label="Sections">{links}</nav>'
         f'<form class="out" method="post" action="/logout"><button>Log out</button></form></aside>'
-        f'<main><h1>{_e(title)}</h1>{body}</main></div>'))
+        f'<main id="main"><h1>{_e(title)}</h1>{body}</main></div>'))
 
 
 def _back(to='/'):
@@ -884,33 +923,8 @@ def logout(request: fastapi.Request):
     return response
 
 
-def _migration_section():
-    """Control room, main login: button for an upload link, databases received."""
-    rows = ''.join(f'<tr><td class="mono">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB</td></tr>'
-                   for n, b in deposits_migration.files())
-    table = ''
-    if rows:
-        table = ('<div class="panel scroll" style="padding:8px 16px"><table>'
-                 f'<tr><th>File</th><th>Size</th></tr>{rows}</table></div>')
-
-    return ('<section id="migration"><div class="bar"><h2>Migration</h2>'
-            '<span class="dim">Someone sends you their database by a one-time link.</span>'
-            '<form method="post" action="/migration"><button class="ghost">Upload link</button>'
-            f'</form></div>{table}</section>')
-
-
-def _scale_top(most):
-    """Top of the chart's scale: even, at least `most`, with a round half."""
-    size = 1
-    while True:
-        for step in (2, 4, 6, 8, 10):
-            if step * size >= most:
-                return step * size
-        size *= 10
-
-
 def _spots_section(span, edges, counts):
-    """Control room: bars of the spots scouted, filter links, the same numbers as a table."""
+    """Control room: bars of the spots scouted, each with its number, and filter links."""
     width = SPOT_SPANS[span][1]
     names, ticks = [], []
     for start, end in zip(edges, edges[1:]):
@@ -925,52 +939,151 @@ def _spots_section(span, edges, counts):
             names.append(f'{start:%Y-%m-%d}' + (f' to {last:%Y-%m-%d}' if last > start else ''))
             ticks.append(f'{start:%m-%d}')
 
-    top = _scale_top(max(counts))
+    # 86 %: the rest is for the number above the highest bar.
+    scale = 86 / max(1, *counts)
     every = math.ceil(len(counts) / 12)
     columns = ''
     for n, count in enumerate(counts):
-        bar = f'<b style="height:{count / top:.1%}"></b>' if count else ''
+        height = f'{count * scale:.1f}%'
+        bar = f'<b style="height:{height}"></b>' if count else ''
         tick = f'<small>{ticks[n]}</small>' if (len(counts) - 1 - n) % every == 0 else ''
         late = ' late' if n >= len(counts) / 2 else ''
-        columns += (f'<div class="col{late}" tabindex="0" '
-                    f'data-tip="{_plural(count, "spot")} · {names[n]}">{bar}{tick}</div>')
+        tip = f'{_plural(count, "spot")} · {names[n]}'
+        columns += (f'<div class="col{late}" role="img" aria-label="{tip}" data-tip="{tip}">{bar}'
+                    f'<span style="bottom:{height}">{count}</span>{tick}</div>')
 
     links = ''
     for value in SPOT_SPANS:
         here = ' class="on" aria-current="true"' if value == span else ''
         links += f'<a href="/?spots={value}#spots"{here}>{value}</a>'
 
-    rows = ''.join(f'<tr><td class="mono">{_when(start)}</td><td class="mono">{_when(end)}</td>'
-                   f'<td class="mono">{count}</td></tr>'
-                   for start, end, count in zip(edges, edges[1:], counts))
+    many = ' many' if len(counts) > 13 else ''
 
     return f"""<section id="spots"><div class="bar"><h2>Spots scouted</h2>
 <span class="dim"><b id="spots-total">{sum(counts)}</b> in the last {SPOT_SPANS[span][2]},
 by the time they were marked (UTC)</span>
 <div class="filter" aria-label="Range">{links}</div></div>
-<div class="panel chart"><div class="plot"><i style="top:0"><span>{top}</span></i>
-<i style="top:50%"><span>{top // 2}</span></i>{columns}</div>
-<details class="more"><summary>As a table</summary><table>
-<tr><th>From</th><th>To</th><th>Spots</th></tr>{rows}</table></details></div></section>"""
+<div class="panel chart"><div class="plot{many}">{columns}</div></div></section>"""
+
+
+def _day(moment, now):
+    """Day of `moment` (UTC): Today, Yesterday or the date."""
+    days = (now.date() - moment.date()).days
+
+    return {0: 'Today', 1: 'Yesterday'}.get(days, f'{moment:%Y-%m-%d}')
+
+
+def _rigs_text(rigs):
+    """'3 rigs'; from 4 on with the medal as a dot and a word."""
+    if not rigs:
+        return 'rigs unknown'
+
+    medal = _medal(rigs)
+    if not medal:
+        return _plural(rigs, 'rig')
+
+    return f'<i class="dot r{min(rigs, 6)}" aria-hidden="true"></i>{rigs} rigs, {medal}'
+
+
+def _find_card(find, now):
+    """Status card of the find of the day; `find` None: no find yet."""
+    head = ('<div class="card stat day" id="fod"><span class="label">Find of the day '
+            '<span class="fod">FOD</span></span>')
+    if find is None:
+        return f'{head}<b>-</b><span class="dim">none yet</span></div>'
+
+    worth = f'{deposits_stats.WORTH[find.material]:,}'
+
+    return (f'{head}<b>{_e(find.material)}</b>'
+            f'<span class="dim">{_plural(find.rigs, "rig")} × {worth} Cr/t<br>'
+            f'<span class="clip">{_e(find.commander or "?")}, {_e(find.body or "?")}</span><br>'
+            f'{_day(find.found, now)}</span></div>')
+
+
+def _latest_section(finds, best, now):
+    """Control room: the newest finds; `best`, the find of the day, with its badge."""
+    if not finds:
+        return ''
+
+    rows = ''
+    for find in finds:
+        badge = ' <span class="fod">FOD</span>' if best and find.id == best.id else ''
+        rows += (f'<li><span><b>{_e(find.commander or "?")}</b> spotted '
+                 f'<b>{_e(find.material or "?")}</b>{badge}</span>'
+                 f'<span class="dim">{_e(find.body or "?")}</span>'
+                 f'<span>{_rigs_text(find.rigs)}</span>'
+                 f'<span class="dim">{_day(find.found, now)}</span></li>')
+
+    return ('<section id="latest"><h2>Latest finds</h2>'
+            f'<ul class="panel finds">{rows}</ul></section>')
+
+
+def _age(seconds):
+    """'less than an hour', '5 hours', from 48 h on '3 days'."""
+    hours = int(seconds // 3600)
+    if hours < 1:
+        return 'less than an hour'
+
+    return _plural(hours, 'hour') if hours < 48 else _plural(hours // 24, 'day')
+
+
+def _backup_parts(unfolded):
+    """(banner when the newest backup is missing or late, else ''; list of the backups, folded
+    unless `unfolded`)."""
+    age = deposits_util.backup_age()
+    copies = _backups()
+    button, advice = '', 'Tell the main admin.'
+    if _admin.get() == '':
+        advice = 'The server log says why.'
+        button = ('<form method="post" action="/backup">'
+                  '<button class="ghost">Back up now</button></form>')
+
+    state = f'newest {_age(age)} ago' if age is not None else ''
+    alarm = ''
+    if age is None:
+        alarm = 'There is no backup.'
+    elif age > BACKUP_LATE_S:
+        alarm = (f'The newest backup is {_age(age)} old; one every '
+                 f'{deposits_util.BACKUP_HOURS} h is expected.')
+
+    if alarm:
+        state = '<span class="bad">missing</span>'
+        alarm = ('<div class="banner alarm" id="backup-alarm" role="alert">'
+                 '<span class="lamp" aria-hidden="true"></span>'
+                 '<span class="bad">Backup missing</span>'
+                 f'<span>{alarm} {advice}</span>{button}</div>')
+
+    rows = ''.join(f'<tr><td class="mono clip">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB</td>'
+                   f'</tr>' for n, b in copies)
+
+    here = ' open' if unfolded else ''
+
+    return alarm, (f'<details class="panel folded" id="backups"{here}><summary>'
+                   f'<h2>Backups</h2><span class="dim">{state}, {len(copies)} kept</span></summary><div>'
+                   f'<p class="dim">The server backs up at start and every '
+                   f'{deposits_util.BACKUP_HOURS} h; '
+                   f'{deposits_util.BACKUPS_KEPT} are kept. Undo a delete: restore one.</p>{button}'
+                   f'<table>{_heads("File", "Size")}{rows}'
+                   f'</table></div></details>')
 
 
 @app.get('/')
-def home(spots: str = '3m'):
+def home(spots: str = '3m', show: str = ''):
     span = spots if spots in SPOT_SPANS else '3m'
-    edges = _spot_edges(span, _now())
+    now = _now()
+    edges = _spot_edges(span, now)
 
     with deposits_orm.SessionFactory() as session:
         live, deleted, newest = _home_counts(session)
         spot_counts = _spot_counts(session, edges)
         commanders, _, _ = _crew(session)
+        finds = deposits_stats.latest(session, now)
+        best = deposits_stats.find_of_the_day(session, now)
 
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
-    copies = _backups()
     lamp, release = _release_line()
     active = sum(1 for c in commanders if c.active)
-
-    backup_rows = ''.join(f'<tr><td class="mono">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB'
-                          f'</td></tr>' for n, b in copies)
+    alarm, backups = _backup_parts(show == 'backups')
 
     if newest:
         when = (f'<span class="big">{newest:%H:%M}</span>'
@@ -978,24 +1091,13 @@ def home(spots: str = '3m'):
     else:
         when = '<span class="big">-</span><span class="dim">none yet</span>'
 
-    if copies:
-        last = f'<span class="mono clip">{_e(copies[0][0])}</span>'
-    else:
-        last = '<span class="bad">none yet</span>'
-
-    backup_now = ''
-    if _admin.get() == '':
-        backup_now = ('<form method="post" action="/backup">'
-                      '<button class="ghost">Back up now</button></form>')
-
-    migration = _migration_section() if _admin.get() == '' else ''
     deposit_counts = (f'<span class="big" id="live">{live}</span>'
                       f'<span class="dim" id="deleted">{deleted} deleted</span>')
 
-    return _page('Control room', f"""
+    return _page('Control room', f"""{alarm}
 <div class="banner"><span class="lamp {lamp}" aria-hidden="true"></span><span>{release}</span>
 <span class="mono dim" style="margin-left:auto">version {_e(deposits_update.VERSION)}</span></div>
-<div class="cards" aria-label="Status">
+<div class="cards">
 <div class="card stat"><span class="label">Deposits</span>
 {deposit_counts}</div>
 <div class="card stat"><span class="label">Commanders</span>
@@ -1003,19 +1105,64 @@ def home(spots: str = '3m'):
 <span class="dim">active · {len(commanders) - active} disabled</span></div>
 <div class="card stat"><span class="label">Newest upload</span>{when}</div>
 <div class="card stat"><span class="label">Database</span>
-<span class="big">{size_mb:.1f}<small class="dim"> MB</small></span>
-<span class="dim">{len(copies)} backups kept</span></div>
-<div class="card stat"><span class="label">Last backup</span><span id="last-backup">{last}</span>
-{backup_now}</div>
+<span class="big">{size_mb:.1f}<small class="dim"> MB</small></span></div>
+{_find_card(best, now)}
 </div>
+{_latest_section(finds, best, now)}
 {_spots_section(span, edges, spot_counts)}
-<section id="backups"><div class="bar"><h2>Backups</h2>
-<span class="dim">The server backs up at start and every 24 h; 14 are kept.
-Undo a delete: restore one.</span></div>
-<div class="panel scroll" style="padding:8px 16px"><table><tr><th>File</th><th>Size</th></tr>
-{backup_rows}</table></div>
-</section>
-{migration}""", '/')
+{backups}""", '/')
+
+
+def _share_row(spots):
+    """Statistics page: one material as a bar, its parts the spots with 1 to 6 and more rigs."""
+    parts = ''
+    said = []
+    for rigs, count in enumerate(spots.rigs):
+        if rigs and count:
+            text = f'{count} with {RIG_PARTS[rigs - 1]}'
+            said.append(text)
+            parts += f'<i class="r{rigs}" style="flex:{count}" data-tip="{text}">{count}</i>'
+
+    return (f'<li><span>{_e(spots.material)}</span><b>{sum(spots.rigs[1:])}</b>'
+            f'<span class="parts" role="img" aria-label="{", ".join(said)}">{parts}</span></li>')
+
+
+@app.get('/statistics')
+def statistics():
+    """Spots found so far: totals, and per material how many have 1 to 6 and more rigs."""
+    with deposits_orm.SessionFactory() as session:
+        materials, depleted = deposits_stats.by_material(session)
+
+    found = sum(spots.total for spots in materials)
+    medals = sum(sum(spots.rigs[min(MEDALS):]) for spots in materials)
+    no_rigs = sum(spots.rigs[0] for spots in materials)
+    names = {spots.material for spots in materials}
+    missing = [name for name in deposits_stats.WORTH if name not in names]
+    known = len(deposits_stats.WORTH)
+
+    heads = ((found, 'spots found so far'), (found - depleted, 'not depleted'),
+             (medals, f'with {min(MEDALS)} rigs or more'),
+             (f'{known - len(missing)} of {known}', 'materials'))
+    totals = ''.join(f'<p><b>{number}</b>{text}</p>' for number, text in heads)
+    key = ''.join(f'<span><i class="dot r{n}" aria-hidden="true"></i>{text}</span>'
+                  for n, text in enumerate(RIG_PARTS, 1))
+
+    rows = ''.join(_share_row(s) for s in materials if sum(s.rigs[1:]) >= BAR_MIN)
+    few = ', '.join(f'{_e(s.material)} {sum(s.rigs[1:])}'
+                    for s in materials if sum(s.rigs[1:]) < BAR_MIN)
+    notes = ''
+    if few:
+        notes += f'<p class="dim" id="few">Under {BAR_MIN} spots, too few for a bar: {few}.</p>'
+    if no_rigs:
+        notes += (f'<p class="dim" id="no-rigs">{_plural(no_rigs, "spot")} without a rig count: '
+                  f'only in the total.</p>')
+    if missing:
+        notes += (f'<details class="more" id="missing"><summary>'
+                  f'{_plural(len(missing), "material")} not found yet</summary>'
+                  f'<p>{", ".join(missing)}</p></details>')
+
+    return _page('Statistics', f"""<section class="panel stats"><div class="heads">{totals}</div>
+<div class="rigkey">{key}</div><ul class="share">{rows}</ul>{notes}</section>""", '/statistics')
 
 
 def _role_filter(commanders, waiting, role):
@@ -1075,8 +1222,8 @@ def _crew_page(box, role=''):
               if role in ('', c.role.name) or (role == 'waiting' and c.id in waiting)]
     rows = ''.join(_commander_row(c, spotted, now, logins.get(c.id), links.get(c.id))
                    for c in listed)
-    table = (f'<div class="panel crew"><table><tr><th>Name</th><th>Added</th><th>Role</th>'
-             f'<th>Blacklist-System</th><th>Key</th></tr>{rows}</table></div>'
+    table = (f'<div class="panel crew"><table>'
+             f'{_heads("Name", "Added", "Role", "Blacklist-System", "Key")}{rows}</table></div>'
              f'<script>{CREW_JS}</script>')
     if not rows:
         none = {'admin': 'No admins yet: set a role in the list.',
@@ -1438,70 +1585,6 @@ def backup_now():
     return _back()
 
 
-@app.post('/migration', dependencies=[fastapi.Depends(_main_login)])
-def make_upload_link(request: fastapi.Request):
-    token = deposits_migration.make_link()
-    _log('one-time link for a database upload made')
-    address, here_only = _link(request, f'/migrate/{token}')
-
-    return _page('Upload link', f"""
-{_once('the person who sends the database')}
-<p>Shown only now. Send it privately; it works once, for {deposits_migration.LINK_H} hours.</p>
-{_copy(address)}
-{here_only}
-<p><a href="/#migration">Back</a></p>""")
-
-
-def _upload_page(token, message='', status=200):
-    """Page behind an upload link. 404 when not valid."""
-    if not deposits_migration.is_open(token):
-        return _html('Link not valid', (
-            '<main class="panel login"><h1>Link not valid</h1><p>It was used already, is older '
-            f'than {deposits_migration.LINK_H} hours, or there is a newer one. Ask for a new '
-            'link.</p></main>'), 404)
-
-    return _html('Send the database', f"""
-<main class="panel login wide"><h1>Send the team database</h1>
-<p>Stop your team server first. Then choose its file <code>ed_deposits.db</code>.</p>
-<p class="bad">{_e(message)}</p>
-<form method="post" enctype="multipart/form-data" action="/migrate/{urllib.parse.quote(token)}">
-<input name="file" type="file" aria-label="Database file" required>
-<button class="primary">Send</button></form></main>""", status)
-
-
-@app.get('/migrate/{token}')
-def upload_page(token: str):
-    return _upload_page(token)
-
-
-@app.post('/migrate/{token}')
-def upload(request: fastapi.Request, token: str, file: fastapi.UploadFile | None = None):
-    if file is None or not deposits_migration.is_open(token):
-        return _upload_page(token, 'Choose the file first.', 400)
-
-    visitor = deposits_login.address(request)
-    try:
-        received = deposits_migration.receive(token, file.file)
-    except ValueError as exc:
-        logger.warning(f'migration: file from {visitor} refused: {exc}')
-        return _upload_page(token, 'This is not a team server database, or it is damaged. '
-                                   'Choose ed_deposits.db.', 400)
-    except OSError as exc:
-        logger.error(f'migration: file from {visitor} not stored: {exc.strerror}')
-        return _upload_page(token, 'The server could not store the file. Tell its admin.', 500)
-
-    if received is None:
-        return _upload_page(token)
-
-    name, commanders, deposits = received
-    logger.info(f'migration: {name} received from {visitor}: {commanders} commanders, '
-                f'{deposits} deposits')
-
-    return _html('Received', (
-        f'<main class="panel login"><h1>Received, thank you</h1><p>'
-        f'{_plural(commanders, "commander")}, {_plural(deposits, "deposit")}.</p></main>'))
-
-
 def _delete(session, deposits):
     """Mark `deposits` deleted with a new rev each; caller holds WRITE_LOCK and commits."""
     now = _now()
@@ -1589,10 +1672,8 @@ def _system_block(name, deposits, back, open_all, best, hidden):
     if len(materials) > 4:
         summary += ' · ...'
 
-    header = (SPOT_COLUMNS +
-              '<tr><th>Body</th><th>Material</th><th>Loc</th><th>Rigs</th><th>Lat, Lon</th>'
-              '<th>Spotted by</th>'
-              '<th>Uploaded</th><th>Depleted</th><th></th></tr>')
+    header = SPOT_COLUMNS + _heads('Body', 'Material', 'Loc', 'Rigs', 'Lat, Lon', 'Spotted by',
+                                   'Uploaded', 'Depleted', '')
     rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0))
                    for d in deposits)
 
@@ -1817,8 +1898,8 @@ def _blacklist_page(name='', address='', error=''):
 
     table = '<p class="dim" style="padding:12px 16px">No system on the list.</p>'
     if rows:
-        table = ('<div class="scroll" style="padding:8px 16px"><table><tr><th>System</th>'
-                 '<th>System address</th><th>Hidden</th><th>Added</th><th></th></tr>'
+        table = ('<div class="scroll" style="padding:8px 16px"><table>'
+                 f'{_heads("System", "System address", "Hidden", "Added", "")}'
                  f'{rows}</table></div>')
     problem = f'<p class="bad">{_e(error)}</p>' if error else ''
 

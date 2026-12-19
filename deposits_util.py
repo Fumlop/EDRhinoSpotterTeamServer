@@ -39,6 +39,9 @@ WRITE_LOCK = threading.Lock()
 # Newest copies kept in backups/ beside the db; 14 d at one a day.
 BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)
 
+# Time between two copies, h.
+BACKUP_HOURS = deposits_config.get('BACKUP_HOURS', 24)
+
 
 ### FUNCTIONS ###
 

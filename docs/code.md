@@ -135,11 +135,14 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `make_invite(id)` | POST /commanders/{id}/invite: new one-time link, shown once; main login only |
 | `_main_login()`, `_may_change(commander)` | 403 unless the main login sends the request; the second only for commanders with role admin |
 | `_log(message)` | INFO line of a change with the invited admin's name |
-| `home()` | GET /: status cards, backups |
+| `home(spots, show)` | GET /: status cards, find of the day, latest finds, chart, backups |
+| `statistics()`, `_share_row(spots)` | GET /statistics: totals, one bar per material from `BAR_MIN` spots on, its parts the spots by rig count |
+| `_find_card(find, now)`, `_latest_section(finds, best, now)`, `_rigs_text(rigs)`, `_day(moment, now)` | find of the day and latest finds on the control room |
+| `_backup_parts(unfolded)`, `_age(seconds)` | banner when there is no backup or the newest is over `BACKUP_LATE_S` old, folded list of the copies |
 | `commanders_page(role)` | GET /commanders; `?role=admin`, `user` or `waiting` (key link not opened) |
 | `_crew_page(box, role)` | the commanders page with a box on top: the invite form, or the answer to a button |
 | `_invite_box(name, error)` | form for a new commander: name, `rights` (`full` / `trial`), `trial` |
-| `_here_only(request)` | admin page open under 127.0.0.1 / localhost: a login or upload link made there opens for nobody else |
+| `_here_only(request)` | admin page open under 127.0.0.1 / localhost: a login link made there opens for nobody else |
 | `_hand_over(session, commander, note)` | box with a new one-time link to the key, at `KEY_LINK_BASE` (`TEAM_URL` without `/submit`); without `TEAM_URL` the key itself |
 | `_role_filter(commanders, waiting, role)` | links All / Admins / Users / Link not opened |
 | `find(q, commander, state, since, medal)` | GET /deposits: search, grouped by system |
@@ -166,7 +169,6 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers for the control room |
 | `_spot_edges(span, now)`, `_spot_counts(session, edges)`, `_spots_section(span, edges, counts)` | chart on the control room: edges of the bars of a `SPOT_SPANS` range, live deposits per bar by `marked_time` (none: `uploaded_time`), bars with filter links and table |
-| `_scale_top(most)` | top of its scale |
 | `_crew(session)` | commanders, number of deleted ones, deposits spotted by each |
 | `_commander_row(c, spotted, now, login, link_end)` | two table rows of one commander: the columns, and `_commander_details`, shown while the name is unfolded; only what this admin may change |
 | `_badge(c, link_end, now)` | DISABLED, LINK NOT OPENED, LINK EXPIRED or TRIAL beside the name |
@@ -187,6 +189,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_text(message, status)` | plain text answer |
 | `_login_page(message, status)`, `_code_page(message, status)` | first page (name field once a commander has an admin login), second page |
 | `_with_cookie(...)` | sets an HttpOnly, SameSite=Strict cookie, Secure over https |
+| `_heads(*names)` | head row of a table |
 | `_html(title, inner, status)` | HTML document around `inner` |
 | `_same_origin(request)` | POST sent from this admin page |
 | `_local(host)` | loopback or LAN address |
@@ -198,20 +201,16 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_backups()` | backup files, newest first |
 
 
-## deposits_migration
+## deposits_stats
 
-A database someone sends by a one-time link made on the control room (main login), kept as `migration/upload-<UTC>.db`
-beside the db. Never loaded by the server. One link at a time: `setting` `migration_link`, sha256 and end. `guard`
-reads a body over 16 KB (up to 50 MB) only for a valid link, one upload at a time. Checked: SQLite `quick_check`, tables `commander` and
-`deposit`, no triggers or views.
+Numbers for the admin pages; live deposits only, by `marked_time` (none: `uploaded_time`), UTC.
 
-| Function | What it does |
+| Name | What it does |
 |---|---|
-| `make_link()` | token of a new link, 24 h; an older one ends |
-| `is_open(token)` | link valid |
-| `receive(token, source)` | file checked and stored, link used up; `ValueError` for a wrong file |
-| `files()` | databases received, newest first |
-
+| `WORTH` | average worth of each material, Cr/t, copied from the plugin's `mining_sheet.json` (`median`); compared by `deposits_server_e2e.py` check 21 |
+| `latest(session, now)` | the 5 newest finds, none marked after `now` |
+| `find_of_the_day(session, now)`, `value(find)` | highest rigs x worth of the newest day with a find; of equal ones the one found first |
+| `by_material(session)` | `Spots` per material (number by rig count, `rigs[0]`: unknown), number of depleted ones |
 
 ## deposits_login
 

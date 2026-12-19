@@ -484,7 +484,7 @@ def admin_invite_checks(first_env, admin_port):
           and after == ["ACTIVE", False] and "No new link" in none_left and "/key/" not in none_left, f"{waits}, {old_gone}, {late}, {after}")
     table = visit("/commanders", main).text
     keys = [k for k, in db("SELECT access_key FROM commander WHERE deleted_time IS NULL")]
-    heads = re.findall(r"<th>(.*?)</th>", table)
+    heads = re.findall(r'<th scope="col">(.*?)</th>', table)
     rows = re.findall(r'<tr><td><details class="who">.*?</tr>', table)
     check("31 commanders table: Name, Added, Role, Blacklist-System, Key; one row each, the Key column has only the button; no key, nor its first 4 characters",
           heads == ["Name", "Added", "Role", "Blacklist-System", "Key"] and len(rows) == len(keys) >= 4
@@ -619,7 +619,8 @@ def admin_invite_checks(first_env, admin_port):
                "WHERE c.name IN ('E2E Bea', 'E2E Cy') ORDER BY c.name")
     check("31 an invited admin: no links, roles, backups, disabling, deleting or keys of admins (403, not offered, nothing changed); commanders and deposits yes",
           denied == [403] * 9 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
-          and "/invite" not in home and "/role" not in home and "/backup" not in home and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
+          and "/invite" not in home and "/role" not in home and "/backup" not in home + visit("/", ada).text
+          and visit("/statistics", ada).status_code == 200 and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
 
     keys_of = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')"))
     cy, shown_bea = f"/commanders/{cid('E2E Cy')}/key", visit(f"/commanders/{cid('E2E Bea')}/key", main, {}).text
@@ -741,109 +742,6 @@ def admin_invite_checks(first_env, admin_port):
           and "admin 'E2E Ada': new access key for commander 'E2E Cy', with a one-time link" in said
           and said.count("access key of commander 'E2E Cy' opened by its one-time link from 203.0.113.5") == 2
           and "Traceback" not in said and not any(s in said for s in secret), [s[:4] for s in secret if s in said])
-
-
-def migration_checks(first_env, admin_port):
-    """33. A database sent by a one-time upload link."""
-    admin, password = f"http://127.0.0.1:{admin_port}", "e2e-Move-" + "p7Rw3Nc9Xa"
-    home = os.path.join(OUT, "move")
-    folder, env = os.path.join(home, "migration"), {**first_env, "ADMIN_PASSWORD": password, "DEPOSITS_DB": os.path.join(home, "ed_deposits.db")}
-    for name in ("ADMIN_TOTP", "ADMIN_PROXY"):
-        env.pop(name, None)
-    os.makedirs(home)
-    proc, _ = start_server(EXAMPLE, env, "move.log")
-    wait_for(lambda: log_text("move.log").count("admin UI on"), 10)
-    _, main = admin_login(admin, password)
-    page = {"Sec-Fetch-Site": "same-origin"}
-
-    old = os.path.join(home, "old.db")                     # a 1.5.0-like file: the live schema without 2.0.0's tables
-    with contextlib.closing(sqlite3.connect(first_env["DEPOSITS_DB"])) as src, contextlib.closing(sqlite3.connect(old)) as dst:
-        src.backup(dst)
-        dst.executescript("DROP TABLE admin_session; DROP TABLE admin_login; UPDATE setting SET value='1.5.0' WHERE name='db_version'")
-        want = [dst.execute(q).fetchone()[0] for q in
-                ("SELECT count(*) FROM commander", "SELECT count(*) FROM deposit WHERE deleted_time IS NULL")]
-    good = open(old, "rb").read()
-    with_trigger = os.path.join(home, "trigger.db")
-    shutil.copy(old, with_trigger)
-    with contextlib.closing(sqlite3.connect(with_trigger)) as conn:
-        # Named as a table made after it: a check by name finds only the table.
-        conn.executescript("CREATE TRIGGER zz AFTER UPDATE ON deposit BEGIN DELETE FROM commander; END; CREATE TABLE zz (a)")
-    other = os.path.join(home, "other.db")
-    with contextlib.closing(sqlite3.connect(other)) as conn:
-        conn.executescript("CREATE TABLE note (text)")
-
-    def new_link():
-        made = requests.post(admin + "/migration", auth=main, headers=page, timeout=10).text
-        return re.search(r"/migrate/[\w-]{43}", made)[0]
-
-    def send(path, data, headers=None):
-        return requests.post(admin + path, files={"file": ("../../evil.db", data)}, headers=headers, timeout=60)
-
-    def stored():
-        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-
-    start = requests.get(admin + "/", auth=main, timeout=5).text
-    stranger = requests.post(admin + "/migration", headers=page, timeout=5, allow_redirects=False).status_code
-    older, link = new_link(), new_link()
-    open_page = requests.get(admin + link, timeout=5)
-    check("33 button on the control room; link needs the login; its page opens without one; a newer link ends the older",
-          'action="/migration"' in start and stranger == 303 and open_page.status_code == 200 and 'type="file"' in open_page.text
-          and requests.get(admin + older, timeout=5).status_code == 404, f"{stranger}, {open_page.status_code}")
-
-    big = b"x" * (200 * 1024)
-    bogus = [send("/migrate/" + "A" * 43, big, page).status_code, send(older, big, page).status_code, send(link + "x", big).status_code]
-    with socket.create_connection(("127.0.0.1", admin_port), timeout=5) as raw:
-        raw.sendall(f"POST {link} HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=b\r\n"
-                    f"Content-Length: {51 * 1024 * 1024}\r\n\r\n".encode())
-        too_big = raw.recv(64).split()[1]
-    check("33 a made-up or older link reads no large body (413); over 50 MB 413 also on the valid one",
-          bogus == [413] * 3 and too_big == b"413" and stored() == [], f"{bogus}, {too_big}")
-
-    wrong = {"text": b"hello", "empty": b"", "other": open(other, "rb").read(), "trigger": open(with_trigger, "rb").read(),
-             "cut": good[:len(good) // 2]}
-    answers = {what: send(link, data, page) for what, data in wrong.items()}
-    none = requests.post(admin + link, data={"a": "b"}, headers=page, timeout=5).status_code
-    check("33 no database, another one, one with a trigger, a cut one, no file: 400 with what to do, nothing kept, link still open",
-          all(a.status_code == 400 and "ed_deposits.db" in a.text for a in answers.values()) and none == 400 and stored() == []
-          and requests.get(admin + link, timeout=5).status_code == 200, f"{ {k: a.status_code for k, a in answers.items()} }, {none}, {stored()}")
-
-    with socket.create_connection(("127.0.0.1", admin_port), timeout=5) as raw:         # one that never finishes
-        raw.sendall(f"POST {link} HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=b\r\n"
-                    f"Content-Length: {1024 * 1024}\r\n\r\n--b".encode())
-        time.sleep(1)
-        second = send(link, good).status_code
-        others = requests.get(admin + "/login", timeout=5).status_code
-    freed = wait_for(lambda: send(link, b"hello").status_code == 400, 10)
-    check("33 an upload that hangs: a second one 409, the rest of the page works; its end frees the place",
-          second == 409 and others == 200 and freed and stored() == [], f"{second}, {others}, {stored()}")
-
-    live_before = open(env["DEPOSITS_DB"], "rb").read()
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        codes = sorted(a.status_code for a in pool.map(lambda _: send(link, good), range(4)))    # as curl: no Origin
-    files = stored()
-    same = len(files) == 1 and open(os.path.join(folder, files[0]), "rb").read() == good
-    start = requests.get(admin + "/", auth=main, timeout=5).text
-    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn:
-        live = conn.execute("SELECT count(*) FROM commander").fetchone()[0]
-    said = log_text("move.log")
-    check("33 sent 4 times at once: one is kept, byte for byte, under the server's own name; the link is used up; listed for the main login",
-          codes.count(200) == 1 and all(c in (200, 404, 409, 413) for c in codes) and same and re.fullmatch(r"upload-[\d-]+\.db", files[0])
-          and requests.get(admin + link, timeout=5).status_code == 404 and files[0] in start
-          and not os.path.exists(os.path.join(home, "evil.db")), f"{codes}, {files}")
-    check("33 the running database is not replaced; counts in the log, the link not",
-          live == 0 and live_before and f"received from 127.0.0.1: {want[0]} commanders, {want[1]} deposits" in said
-          and link.split("/")[-1] not in said and older.split("/")[-1] not in said, f"{live} commanders live, sent {want}")
-
-    link = new_link()
-    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
-        conn.execute("UPDATE setting SET value = substr(value, 1, 65) || '2026-01-01T00:00:00' WHERE name = 'migration_link'")
-    late = [requests.get(admin + link, timeout=5).status_code, send(link, good, page).status_code]
-    check("33 link older than 24 h (time moved in the db): 404, file refused", late[0] == 404 and late[1] in (404, 413) and stored() == files, f"{late}")
-    stop_server(proc)
-
-    moved = {**env, "DEPOSITS_DB": os.path.join(folder, files[0]), "PORT": str(free_port())}
-    code, text = cli("upgrade", env=moved)
-    check("33 the file received can be upgraded", code == 0 and "1.5.0 -> 2.2.0" in text, text.strip()[-200:])
 
 
 def download_checks(first_env, admin_port):
@@ -1088,7 +986,7 @@ def deposits_filter_checks(first_env, admin_port):
     # F1 active, F2 marked 10 d ago, F3 marked 20 d ago, F4 marked without a time (bookmark 30 d old),
     # F5 marked and deleted; all uploaded 5 d ago except F6, active, today.
     requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
-        spot(1, "Aramo"), spot(2, "Aramo", 10), spot(3, "Eme", 20), spot(4, "Eme", 1), spot(5, "Eme", 1), spot(6, "Eme")]})
+        spot(1, "Examplis"), spot(2, "Examplis", 10), spot(3, "Nandrel", 20), spot(4, "Nandrel", 1), spot(5, "Nandrel", 1), spot(6, "Nandrel")]})
     with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
         conn.execute("UPDATE deposit SET uploaded_time = ? WHERE latitude < 6", (day(5) + " 00:00:00.000000",))
         conn.execute("UPDATE deposit SET depleted_time = NULL WHERE latitude = 4")
@@ -1098,19 +996,19 @@ def deposits_filter_checks(first_env, admin_port):
     def found(**params):
         page = requests.get(admin + "/deposits", params=params, auth=auth, timeout=10)
         assert page.status_code == 200, (params, page.status_code)
-        return sorted(int(n) for n in re.findall(r"<td>(?:Aramo|Eme) (\d)</td>", page.text)), page.text
+        return sorted(int(n) for n in re.findall(r"<td>(?:Examplis|Nandrel) (\d)</td>", page.text)), page.text
 
     everything, plain = found()
     got = {what: found(**params)[0] for what, params in {
         "depleted": {"state": "depleted"}, "active": {"state": "active"}, "made up": {"state": "<b>"},
         "deleted": {"state": "deleted"}, "deleted from today": {"state": "deleted", "since": day(0)},
-        "deleted from tomorrow": {"state": "deleted", "since": day(-1)}, "Aramo depleted": {"q": "aramo", "state": "depleted"},
+        "deleted from tomorrow": {"state": "deleted", "since": day(-1)}, "Examplis depleted": {"q": "examplis", "state": "depleted"},
         "depleted from day 10": {"state": "depleted", "since": day(10)}, "depleted from day 9": {"state": "depleted", "since": day(9)},
         "depleted from day 30": {"state": "depleted", "since": day(30)}, "uploaded from day 5": {"since": day(5)},
         "uploaded from day 4": {"since": day(4)}, "active from day 4": {"state": "active", "since": day(4)},
         "no date": {"since": "31.12.2026"}}.items()}
     want = {"depleted": [2, 3, 4], "active": [1, 6], "made up": [1, 2, 3, 4, 5, 6], "deleted": [5], "deleted from today": [5],
-            "deleted from tomorrow": [], "Aramo depleted": [2],
+            "deleted from tomorrow": [], "Examplis depleted": [2],
             "depleted from day 10": [2], "depleted from day 9": [], "depleted from day 30": [2, 3, 4],
             "uploaded from day 5": [1, 2, 3, 4, 5, 6], "uploaded from day 4": [6], "active from day 4": [6], "no date": [1, 2, 3, 4, 5, 6]}
     check("34 Deposits page: all, active, depleted, deleted, with a system name and with a date (that day included)",
@@ -1118,7 +1016,7 @@ def deposits_filter_checks(first_env, admin_port):
     _, page = found(commander="Ada", state="depleted", since=day(25))
     _, whole = found(commander="Ada")
     check("34 column Depleted with the day of the mark; the choice stays in the form and in the way back of a delete; 'Delete all' only beside the unfiltered list",
-          "<th>Depleted</th>" in plain and f"<span class=warn>{day(10)}</span>" in plain and "<span class=warn>yes</span>" in plain
+          '<th scope="col">Depleted</th>' in plain and f"<span class=warn>{day(10)}</span>" in plain and "<span class=warn>yes</span>" in plain
           and '<option value="depleted" selected>' in page and f'type="date" value="{day(25)}"' in page
           and f'commander=Ada&amp;state=depleted&amp;since={day(25)}&amp;medal="' in page
           and "/delete-deposits" in whole and "/delete-deposits" not in page)
@@ -1146,7 +1044,7 @@ def deposits_filter_checks(first_env, admin_port):
     narrow = [medal_page(medal="bronze"), medal_page(state="deleted"), medal_page(since=day(-1))]
     check("34 medals do not follow the filter: bronze only, deleted only: the system stays gold, location 2 silver",
           narrow == [(("gold", "6"), [("bronze", "1", "bronze", "4")]), (("gold", "6"), [("silver", "2", "", "6")]), (None, [])], narrow)
-    check("34 column Lat, Lon with 4 decimals", "<th>Lat, Lon</th>" in plain and '<td class="mono">1.0000, 5.0000</td>' in plain)
+    check("34 column Lat, Lon with 4 decimals", '<th scope="col">Lat, Lon</th>' in plain and '<td class="mono">1.0000, 5.0000</td>' in plain)
     by_medal = {m: sorted(r[3] for r in medal_page(medal=m)[1]) for m in ("gold", "silver", "bronze", "tin")}
     by_medal["gold active"] = sorted(r[3] for r in medal_page(medal="gold", state="active")[1])
     check("34 filter gold, silver, bronze; with the state; another word: all",
@@ -1933,6 +1831,13 @@ def main():
     listed = set(re.findall(r'"([A-Z][A-Za-z0-9 -]+)"', server_src.split("MATERIALS = frozenset", 1)[1].split("))", 1)[0]))
     check("21 server material list equals rs_core/spotmark.MATERIALS", listed == set(spotmark.MATERIALS),
           str(listed ^ set(spotmark.MATERIALS)))
+    with open(os.path.join(EXAMPLE, "deposits_stats.py"), encoding="utf-8") as f:
+        WORTH = {name: int(worth) for name, worth in re.findall(r"'([A-Z][^']+)': (\d+)", f.read())}
+    with open(os.path.join(PLUGIN, "mining_sheet.json"), encoding="utf-8") as f:
+        sheet = {row["material"]: row["median"] for ground in json.load(f)["grounds"].values() for row in ground}
+    stale = {name: (WORTH.get(name), worth) for name, worth in sheet.items() if not worth / 2 <= WORTH.get(name, 0) <= worth * 2}
+    check("21 deposits_stats.WORTH: a price for every material, none off by more than half or double from the plugin's sheet",
+          set(WORTH) == listed and len(sheet) >= 30 and not stale, f"{set(WORTH) ^ listed}, {stale}")
     mark = len(server_log())
     r = requests.post(url, json={"access_key": keys["Erin"], "deposits": [
         entry("E2E Painite", 9.0, 1.0, material="Painite"), entry("E2E Old date", 9.0, 2.0, marked_at="2010-01-01T00:00:00Z"),
@@ -2509,8 +2414,9 @@ def main():
     after_b = set(os.listdir(backup_dir26)) if os.path.isdir(backup_dir26) else set()
     new_b = sorted(after_b - before_b)
     home = requests.get(admin + "/", auth=auth, timeout=5).text
-    check("26 Back up now: a new file in backups/, listed as last backup",
-          made == 303 and len(new_b) == 1 and f'<span id="last-backup"><span class="mono clip">{new_b[0]}</span>' in home, f"{made}, {new_b}")
+    check("26 Back up now: a new file in backups/, first in the folded list, no alarm",
+          made == 303 and len(new_b) == 1 and re.search(r'id="backups"><summary>.*?<td class="mono clip">([^<]+)', home, re.S)[1] == new_b[0]
+          and 'id="backups"><summary>' in home and 'id="backup-alarm"' not in home, f"{made}, {new_b}")
     # A live deposit 35 m from a deleted one (uploads cannot make that pair: the second would match the first,
     # so the deleted copy is planted in the db): an upload 6 m from the deleted one updates the live one.
     near_live = requests.post(url26, json={"access_key": key_bob, "deposits": [entry("E2E Near", 50.0010, 60.0)]}, timeout=10).json()
@@ -2709,7 +2615,6 @@ def main():
     admin_public_checks(first_env, admin_port, admin_closed_with)
     admin_invite_checks(first_env, admin_port)
     return_checks(first_env)
-    migration_checks(first_env, admin_port)
     deposits_filter_checks(first_env, admin_port)
     download_checks(first_env, admin_port)
     blacklist_checks(first_env, admin_port)

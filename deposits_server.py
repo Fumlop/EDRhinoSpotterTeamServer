@@ -42,7 +42,7 @@ if _PENDING:
 # New tables only (upload_token).
 deposits_orm.Declarative_Base.metadata.create_all(deposits_orm.engine)
 
-BACKUP_HOURS = deposits_config.get('BACKUP_HOURS', 24)
+BACKUP_HOURS = deposits_util.BACKUP_HOURS
 
 
 def _first_backup_s():

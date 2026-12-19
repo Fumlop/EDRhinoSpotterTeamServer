@@ -21,7 +21,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = '2.3.0'
+VERSION = '2.4.0'
 
 # Newest release tag of the server's last check (deposits_server._update_check).
 found = None
