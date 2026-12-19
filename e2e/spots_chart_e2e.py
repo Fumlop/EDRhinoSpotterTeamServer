@@ -32,14 +32,30 @@ def check(name, ok, detail=""):
     print(lines[-1], flush=True)
 
 
+def ends(name):
+    """(start, end) a bar's text names: a month, an hour, or days with the last one included."""
+    if re.fullmatch(r"\d{4}-\d\d", name):
+        start = datetime.datetime.strptime(name, "%Y-%m")
+        return start, (start + DAY * 31).replace(day=1)
+    first, _, last = name.removesuffix(" UTC").partition(" to ")
+    if ":" in first:
+        start = datetime.datetime.strptime(first, "%Y-%m-%d %H:%M")
+        assert last == f"{start + HOUR:%H:%M}", name
+        return start, start + HOUR
+    return datetime.datetime.strptime(first, "%Y-%m-%d"), datetime.datetime.strptime(last or first, "%Y-%m-%d") + DAY
+
+
 def chart(admin, span=None):
     """(total, [(start, end, count)], marked filter, page) of the control room."""
     page = call(admin + "/" + (f"?spots={span}" if span else ""), auth=True)
     section = page.split('<section id="spots">')[1].split("</section>")[0]
-    rows = re.findall(r'<tr><td class="mono">([^<]+)</td><td class="mono">([^<]+)</td><td class="mono">(\d+)</td></tr>', section)
-    bars = [(*(datetime.datetime.strptime(t, "%Y-%m-%d %H:%M UTC") for t in row[:2]), int(row[2])) for row in rows]
-    drawn = [int(n) for n in re.findall(r'data-tip="(\d+) ', section)]
-    assert drawn == [b[2] for b in bars], f"chart {drawn} and table differ"
+    cols = re.findall(r'aria-label="((\d+) spots? · ([^"]+))" data-tip="([^"]+)">(?:<b style="height:([\d.]+)%"></b>)?'
+                      r'<span style="bottom:([\d.]+)%">(\d+)</span>', section)
+    bars = [(*ends(name), int(count)) for _, count, name, *_ in cols]
+    most = max([1, *(b[2] for b in bars)])
+    for said, count, _, tip, height, above, shown in cols:
+        assert said == tip and count == shown and float(height or 0) == float(above), f"bar {tip}: shows {shown}, {height}, {above}"
+        assert abs(float(above) - 86 * int(count) / most) < 0.1, f"bar {tip}: height {above} %, highest bar {most}"
     return (int(re.search(r'id="spots-total">(\d+)<', section).group(1)), bars,
             re.findall(r'class="on" aria-current="true">(\w+)<', section), page)
 

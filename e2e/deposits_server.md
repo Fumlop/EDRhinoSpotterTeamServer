@@ -316,11 +316,6 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     time stays for ever; amount stays "Depleted"; a deleted deposit changed; the old mark sent again by
     an older plugin brings it back; a new mark refused; a new `rev` at every start. Ages are written
     into the db while the server is down. Not covered: the hourly run (only the one at the start).
-33. A database sent by a one-time upload link, own server and db. Ways it can fail: anyone can make a
-    link; an older, used or made-up link works, or lets strangers fill memory and disk; a wrong,
-    damaged or booby-trapped file (trigger) is kept; a wrong file uses the link up; two uploads at
-    once both stored; the sender's file name is used as a path; the running db is touched; the link
-    is in the log; the file cannot be upgraded. Not covered: nginx's own size limit.
 35. Deleted deposits in the download, own server and db, 7 per page. Ways it can fail: a full download lists them
     (on its first page, or on a later one, whose `after` looks like any other); a later download does not, so the
     plugins keep them; one deleted while a full download runs is lost; a second PC of the same commander gets no

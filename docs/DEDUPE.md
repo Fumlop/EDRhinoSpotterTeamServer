@@ -23,7 +23,7 @@ beside `ed_deposits.db`:
 
 ```
 dedupe 2026-12-14 21:30:00 UTC, dry run, nothing changed (--apply deletes)
-HIP 44291 / HIP 44291 4 a / Monazite
+Korvane / Korvane 4 a / Monazite
   keep   #812    Alice                  active   5/6 fields  marked 2026-11-02
   delete #1907   Bob                    active   3/6 fields  marked 2026-11-20  38 m
 ...

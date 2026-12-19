@@ -35,8 +35,15 @@ FastAPI, Uvicorn, SQLAlchemy.
 ![Control room](docs/admin-control-room.png)
 
 **Control room**: is the server running, is there a newer release, how many
-deposits and commanders, newest upload, database size, backups, *Back up now*.
+deposits and commanders, newest upload, database size.
+*Find of the day* (FOD): the spot worth most on the newest day (UTC) with a find, rigs x average price of the
+material. *Latest finds*: the five newest.
 *Spots scouted* shows how many spots were marked over time: *12m*, *6m*, *3m*, *1m* or *1d*.
+*Backups* are folded; a red *Backup missing* on top says when there is none, or the newest is over an hour late.
+
+![Statistics](docs/admin-statistics.png)
+
+**Statistics**: all spots found so far, and per material how many have 1, 2, 3, 4, 5 or 6 and more rigs.
 
 ![Commanders](docs/admin-commanders.png)
 
@@ -88,12 +95,7 @@ the first invitation.
 deposits with everyone at their next download. Every admin can change the list; the log names the invited admin who did.
 The database, its backups and the log hold these systems too.
 
-**Backups**: the list of copies in `backups/`.
-
-**Migration**: *Upload link* makes a link (once, 24 hours) by which someone sends you the database of
-their team server, without a login. It is kept in `migration/` beside your database and not loaded by itself. To use it:
-stop the server, put it in place of `ed_deposits.db`, run `python deposits_cli.py upgrade`, start the server.
-Your own commanders, deposits, admin logins and blacklist are replaced. Behind nginx set `client_max_body_size 50m`.
+**Backups**: the list of copies in `backups/`, *Back up now*.
 
 ### Admin page access
 
@@ -415,7 +417,7 @@ python deposits_cli.py import my_deposits.json            # backs up the db, the
 
 ```json
 [
-  {"system": "Aramo", "body": "Aramo AB 1 a", "location": 1, "material": "Monazite", "rigs": 4,
+  {"system": "Examplis", "body": "Examplis AB 1 a", "location": 1, "material": "Monazite", "rigs": 4,
    "latitude": 12.1, "longitude": 40.2, "planet_radius": 1800000.0, "amount": "High", "density": "Medium",
    "depleted": false, "depleted_at": null, "marked_at": "2025-03-01T18:30:00Z", "terrain": "hills",
    "commander": "CMDR Kessa Voight"}
@@ -471,16 +473,16 @@ download them. Rules:
 Example, one deposit (tested: inserted twice 33 m apart, `upgrade` keeps one):
 
 ```sql
-INSERT INTO system (name, address) SELECT 'Aramo', NULL
-    WHERE NOT EXISTS (SELECT 1 FROM system WHERE name = 'Aramo');
-INSERT INTO body (name, system_id) SELECT 'Aramo AB 1 a', (SELECT min(id) FROM system WHERE name = 'Aramo')
-    WHERE NOT EXISTS (SELECT 1 FROM body WHERE name = 'Aramo AB 1 a');
+INSERT INTO system (name, address) SELECT 'Examplis', NULL
+    WHERE NOT EXISTS (SELECT 1 FROM system WHERE name = 'Examplis');
+INSERT INTO body (name, system_id) SELECT 'Examplis AB 1 a', (SELECT min(id) FROM system WHERE name = 'Examplis')
+    WHERE NOT EXISTS (SELECT 1 FROM body WHERE name = 'Examplis AB 1 a');
 INSERT OR IGNORE INTO material (name) VALUES ('Monazite');
 INSERT INTO deposit (system_id, body_id, material_id, location, latitude, longitude, planet_radius,
                      density_id, amount_id, depleted, rigs, terrain_id, commander_id,
                      marked_time, uploaded_time)
-VALUES ((SELECT min(id) FROM system WHERE name = 'Aramo'),
-        (SELECT min(id) FROM body WHERE name = 'Aramo AB 1 a'),
+VALUES ((SELECT min(id) FROM system WHERE name = 'Examplis'),
+        (SELECT min(id) FROM body WHERE name = 'Examplis AB 1 a'),
         (SELECT id FROM material WHERE name = 'Monazite'),
         1, 12.1, 40.2, 1800000.0,
         (SELECT id FROM density WHERE name = 'Medium'),

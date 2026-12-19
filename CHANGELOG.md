@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.4.0
+
+No database change. No change in the plugin.
+
+- New page *Statistics*, in the menu below *Deposits*: spots found so far, not depleted, with 4 rigs or more, materials found; per material a bar with the number of spots with 1, 2, 3, 4, 5 and 6 or more rigs.
+- Control room: *Find of the day* (FOD), the highest rigs x average price on the newest day (UTC) with a find, and *Latest finds*, the five newest. The prices are a copy of the plugin's (`deposits_stats.WORTH`).
+- Control room: the backups are folded. *Backup missing* on top when there is no backup or the newest is more than 1 h late; the card *Last backup* is gone, *Back up now* is in the folded list and in that warning.
+- *Spots scouted*: every bar shows its number; the scale and the table below are gone.
+- Accessibility: stronger borders, visible focus on everything, a link past the menu, table heads and the current page named for screen readers, larger boxes to tick, no sideways scrolling at 320 px.
+- Removed: *Migration* on the control room, the one-time link by which someone sent their team database, with its pages `/migration` and `/migrate/`. `upgrade` and `import` of `deposits_cli.py` stay. Databases received before stay in `migration/` beside the database; they hold access keys: delete them once used. An nginx `location` for `/migrate/` can go.
+- Example names in the documentation and pictures are invented.
+- E2E: `deposits_server_e2e.py` 271/271, `statistics_e2e.py` (premise `statistics.md`) 18/18, `spots_chart_e2e.py` 18/18, `new_key_browser.mjs` 15/15, `update_e2e.py` 35/35, `requests_e2e.py` 32/32, `backup_e2e.py` 8/8.
+
 ## 2.3.0
 
 No database change. No change in the plugin.
