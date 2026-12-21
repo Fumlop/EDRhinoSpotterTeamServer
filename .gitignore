@@ -25,3 +25,5 @@ plan/
 PERMISSIONS.md
 # Local only: spot analysis (scripts, live-data export, scraped atlas, results).
 lab/
+# This server's own additions (deposits_util.LOCAL_DIR), kept outside the repo.
+/local/

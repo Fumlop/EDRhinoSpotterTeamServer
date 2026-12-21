@@ -137,6 +137,8 @@ async def _lifespan(_app):
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 app.add_middleware(fastapi.middleware.gzip.GZipMiddleware, minimum_size=1000)
 app.include_router(deposits_admin.key_pages)
+if hasattr(deposits_util.LOCAL, 'router'):
+    app.include_router(deposits_util.LOCAL.router)
 
 WRITE_LOCK = deposits_util.WRITE_LOCK
 
@@ -652,6 +654,14 @@ def _over_rate(commander_id):
 
         times.append(now)
         return False
+
+
+@app.get("/robots.txt")
+def robots():
+    """No crawler anywhere: deposits_util.ROBOTS, and ROBOTS of deposits_util.LOCAL."""
+    body = deposits_util.ROBOTS + getattr(deposits_util.LOCAL, 'ROBOTS', '')
+
+    return fastapi.responses.PlainTextResponse(body)
 
 
 @app.get("/health")

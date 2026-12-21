@@ -312,6 +312,7 @@ needed stops the start with a message naming the key.
 | `BACKUP_HOURS`, `BACKUPS_KEPT` | 24, 14 | Backup interval, copies kept |
 | `LOG_DAYS`, `LOG_MB` | 14, 10 | Log: days kept (and files kept), MB per file; see [Log](#log) |
 | `LOG_DIR` | `logs` beside the server | Log folder, one per server |
+| `LOCAL_DIR` | `local` beside the db | This server's own additions, kept outside the repo: `deposits_local.py` there is loaded when it exists |
 | `ADMIN_PASSWORD`, `ADMIN_HOST`, `ADMIN_PORT` | empty, 127.0.0.1, 9001 | Admin page |
 | `TEAM_URL` | empty | Address your commanders enter, `https://.../submit`. One-time key links open there, under `/key/`; empty: no links, you send the key yourself |
 | `ADMIN_TOTP`, `ADMIN_PROXY` | empty, empty | Authenticator key; address of the https proxy in front of the admin page |

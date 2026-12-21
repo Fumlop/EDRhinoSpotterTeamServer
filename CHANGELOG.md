@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.2
+
+No database change. No change in the plugin.
+
+- `/robots.txt` on both apps, no login: `Disallow: /` for every crawler.
+- `install_aws.sh` is in the repo root and in the release; `deposits-upgrade` runs the one of the new release.
+- E2E: `deposits_server_e2e.py` 270/272; the 2 misses are check 14, EDMC was open and wrote its live files.
+
 ## 2.4.1
 
 No database change. No change in the plugin.

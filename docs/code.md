@@ -53,6 +53,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 |---|---|
 | `submit(data)` | POST /submit: check, authenticate, rate limit, store, answer counts + token + rev or download page |
 | `health()` | GET /health: `{"status": "ok"}`, no key |
+| `robots()` | GET /robots.txt: no crawler on any path (`deposits_util.ROBOTS`, plus `ROBOTS` of `LOCAL`) |
 | `limit_body` | middleware: 411 without Content-Length, 413 over `MAX_BODY`, before the body is read |
 | `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`; 401 / 400 / 413 |
 | `_over_rate(commander_id)` | True after `RATE_PER_MIN` requests in 60 s |
@@ -88,6 +89,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | Function | What it does |
 |---|---|
 | `authenticate(session, key, now)` | commander for an upload token or access key, or None |
+| `_local()`, `LOCAL` | `deposits_local.py` of `LOCAL_DIR` (this server's own additions, outside the repo), or None; both apps take its `router`, the admin guard its `OPEN` paths and `headers(path)`, robots.txt and the login page its `ROBOTS` and `LOGIN` |
 | `issue_token(session, commander, now)` | new upload token, valid `TOKEN_DAYS`; replaces the old one |
 | `sign_token(session, name, role, expires)` | token text: payload + HMAC signature |
 | `read_token(session, token, now)` | payload of a valid, unexpired token, or None |
@@ -126,7 +128,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | Function | What it does |
 |---|---|
 | `start()` | admin UI thread; off on a setting `deposits_login.settings_error()` names, when the host is not local, or the port taken |
-| `guard` | middleware: `_refusal`, then /login, /invite/ or a live session (else 303 to /login), security headers, HSTS over https; keeps who sends the request in `_admin` |
+| `guard` | middleware: `_refusal`, then /login, /robots.txt, /invite/, `LOCAL_OPEN` or a live session (else 303 to /login), security headers, HSTS over https; keeps who sends the request in `_admin` |
 | `_refusal(request)` | 403 proxy rules, 411 / 413 form over 16 KB before it is read, 403 POST from another site |
 | `login_code(code)` | POST /login/code: second page, only for logins with an authenticator key |
 | `login_page()`, `login(name, password)` | GET / POST /login: session cookie `rs_admin` (HttpOnly, SameSite=Strict, Secure over https) |
