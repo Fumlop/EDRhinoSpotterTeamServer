@@ -8,6 +8,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import importlib.util
 import json
 import datetime
 import math
@@ -35,6 +36,31 @@ MATCH_DECIMALS = 4
 # Serialises writes (uploads, admin UI): next_rev() reads max(rev),
 # two writers must not both get the same one.
 WRITE_LOCK = threading.Lock()
+
+# /robots.txt of both apps (2.4.2): no crawler on any path.
+ROBOTS = 'User-agent: *\nDisallow: /\n'
+
+# This server's own additions, kept outside the repo (2.4.2): deposits_local.py in LOCAL_DIR,
+# default local/ beside the db. Optional names in it: router (both apps), OPEN (admin paths
+# without a login), headers(path) (on those), ROBOTS and LOGIN (text added to robots.txt and
+# the login page). Loaded at the end of this module; it may import the others, and use them
+# inside its functions. An error in it stops both apps and the CLI.
+LOCAL_DIR = deposits_config.get(
+    'LOCAL_DIR', os.path.join(os.path.dirname(os.path.abspath(deposits_orm.DB_FILEPATH)), 'local'))
+
+
+def _local():
+    """deposits_local from LOCAL_DIR, None without one."""
+    path = os.path.join(LOCAL_DIR, 'deposits_local.py')
+    if not os.path.isfile(path):
+        return None
+
+    spec = importlib.util.spec_from_file_location('deposits_local', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules['deposits_local'] = module
+    spec.loader.exec_module(module)
+
+    return module
 
 # Newest copies kept in backups/ beside the db; 14 d at one a day.
 BACKUPS_KEPT = deposits_config.get('BACKUPS_KEPT', 14)
@@ -588,3 +614,6 @@ def top_rev(session):
 def next_rev(session):
     """top_rev + 1. Callers hold deposits_server.WRITE_LOCK so two requests cannot share one."""
     return top_rev(session) + 1
+
+
+LOCAL = _local()

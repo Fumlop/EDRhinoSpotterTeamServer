@@ -86,6 +86,11 @@ SPOT_SPANS = {'12m': (12, None, '12 months'),
 
 logger = logging.getLogger('deposits_server')
 app = fastapi.FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+if hasattr(deposits_util.LOCAL, 'router'):
+    app.include_router(deposits_util.LOCAL.router)
+
+# Paths of deposits_util.LOCAL open without a login.
+LOCAL_OPEN = tuple(getattr(deposits_util.LOCAL, 'OPEN', ()))
 
 # Served by deposits_server: the pages behind a key link.
 key_pages = fastapi.APIRouter()
@@ -450,7 +455,8 @@ async def guard(request, call_next):
 
     # Not request.url.path: that one is parsed from the Host header, too.
     path = request.scope['path']
-    is_open = path in ('/login', '/login/code') or path.startswith('/invite/')
+    is_open = (path in ('/login', '/login/code', '/robots.txt') or path in LOCAL_OPEN
+               or path.startswith('/invite/'))
     who = None
 
     if not refused and not is_open:
@@ -465,6 +471,8 @@ async def guard(request, call_next):
         response = _back('/login')
 
     response.headers.update(HEADERS)
+    if path in LOCAL_OPEN:
+        response.headers.update(deposits_util.LOCAL.headers(path))
     if request.url.scheme == 'https':
         response.headers['Strict-Transport-Security'] = 'max-age=31536000'
 
@@ -785,7 +793,8 @@ def _login_page(message='', status=200):
         f'autocomplete="current-password" required{"" if named else " autofocus"}>{whose}'
         f'<button class="primary">Log in</button></form>'
         f'<p class="dim">You stay logged in for {deposits_login.SESSION_S // 3600} hours on this '
-        f'device. New admin: ask the main admin for a login link.</p></main>'), status)
+        f'device. New admin: ask the main admin for a login link.</p>'
+        f'{getattr(deposits_util.LOCAL, "LOGIN", "")}</main>'), status)
 
 
 def _code_page(message='', status=200):
@@ -1752,6 +1761,15 @@ def _options(chosen, choices):
     """<option>s of (value, label), `chosen` selected."""
     return ''.join(f'<option value="{value}"{" selected" if value == chosen else ""}>'
                    f'{label}</option>' for value, label in choices)
+
+
+@app.get('/robots.txt')
+def robots():
+    """No crawler anywhere: deposits_util.ROBOTS and ROBOTS of deposits_util.LOCAL. Open without
+    a login (guard)."""
+    body = deposits_util.ROBOTS + getattr(deposits_util.LOCAL, 'ROBOTS', '')
+
+    return _text(body, 200)
 
 
 @app.get('/deposits')
