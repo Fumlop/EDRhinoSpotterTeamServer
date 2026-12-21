@@ -6,9 +6,9 @@ import sqlalchemy as sa
 import deposits_orm
 
 # Average worth, Cr/t, of every material of deposits_server.MATERIALS. Copied from the plugin, keep
-# in step: `median` of mining_sheet.json (2026-12-17), Bromellite from rs_core/grounds.UNSHEETED.
+# in step: `median` of mining_sheet.json (2026-12-17).
 WORTH = {
-    'Alexandrite': 205501, 'Bastnasite': 67451, 'Bromellite': 33396, 'Copper': 525,
+    'Alexandrite': 205501, 'Bastnasite': 67451, 'Copper': 525,
     'Deuterium': 34938, 'Diamond': 105166, 'Gold': 44707, 'Grandidierite': 186152,
     'Haematite': 2316, 'Helium': 85617, 'Helium-3': 80084, 'Iridium': 180136, 'Jadeite': 28816,
     'Lithium': 2254, 'Low Temp Diamonds': 110592, 'Magnesite': 32729,

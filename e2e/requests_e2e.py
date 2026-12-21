@@ -158,7 +158,7 @@ def main():
         status, keys[short] = add_commander(name)
         check(f"1 admin UI adds {name} (browser-style POST), key shown", status == 200 and keys[short], status)
 
-    a1, a2, a3 = deposit("A", 10.0, 20.0), deposit("B", 11.0, 21.0, material="Bromellite"), deposit("C", 12.0, 22.0)
+    a1, a2, a3 = deposit("A", 10.0, 20.0), deposit("B", 11.0, 21.0, material="Platinum"), deposit("C", 12.0, 22.0)
     status, answer = submit(keys["Alpha"], [a1, a2, a3])
     token = answer.get("upload_token")
     check("2 Alpha uploads 3 deposits: 3 new, an upload token", status == 200 and answer.get("new") == 3 and token,

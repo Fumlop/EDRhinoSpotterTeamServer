@@ -1860,11 +1860,13 @@ def main():
           set(WORTH) == listed and len(sheet) >= 30 and not stale, f"{set(WORTH) ^ listed}, {stale}")
     mark = len(server_log())
     r = requests.post(url, json={"access_key": keys["Erin"], "deposits": [
-        entry("E2E Painite", 9.0, 1.0, material="Painite"), entry("E2E Old date", 9.0, 2.0, marked_at="2010-01-01T00:00:00Z"),
+        entry("E2E Painite", 9.0, 1.0, material="Painite"),
+        entry("E2E Bromellite", 9.0, 0.5, material="Bromellite"), entry("E2E Old date", 9.0, 2.0, marked_at="2010-01-01T00:00:00Z"),
         entry("E2E Future", 9.0, 3.0, depleted=True, depleted_at="2030-01-01T00:00:00Z")]}, timeout=10)
     part = server_log()[mark:]
-    check("21 Painite, a 2010 date, a 2030 date: skipped with the reason",
-          r.status_code == 200 and r.json().get("skipped") == 3 and "material not a surface material" in part
+    check("21 Painite, Bromellite (2.5.1), a 2010 date, a 2030 date: skipped with the reason",
+          r.status_code == 200 and r.json().get("skipped") == 4
+          and part.count("material not a surface material") >= 2
           and part.count("before 2014-12-16 or over 24 h ahead (UTC)") >= 2, r.text[:100])
     soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=20)).strftime("%Y-%m-%dT%H:%M:%S")
     late = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%S")
@@ -1981,15 +1983,15 @@ def main():
     gina(entry("E2E Rad", 1.0, 1.0, planet_radius=None, **rad))                        # Monazite, body has none
     lone = rad_rows()
     top = gina().json()["rev"]
-    gina(entry("E2E Rad", 2.0, 2.0, material="Bromellite", **rad))                     # 2,000,000 m
+    gina(entry("E2E Rad", 2.0, 2.0, material="Alexandrite", **rad))                     # 2,000,000 m
     page = gina(after=top).json().get("deposits", [])
     gina(entry("E2E Rad", 3.0, 3.0, material="Grandidierite", planet_radius=None, **rad))
     check("22c first deposit of a body without radius: none; an upload with one fills it (new rev, in the download); "
           "a later one without takes the body's",
           lone == [("Monazite", None)]
           and [(d["material"], d.get("planet_radius")) for d in page if d["body"] == "E2E Rad"]
-          == [("Monazite", 2_000_000.0), ("Bromellite", 2_000_000.0)]
-          and rad_rows() == [("Bromellite", 2e6), ("Grandidierite", 2e6), ("Monazite", 2e6)],
+          == [("Monazite", 2_000_000.0), ("Alexandrite", 2_000_000.0)]
+          and rad_rows() == [("Alexandrite", 2e6), ("Grandidierite", 2e6), ("Monazite", 2e6)],
           f"{lone} | {[(d['material'], d.get('planet_radius')) for d in page]} | {rad_rows()}")
     with sqlite3.connect(db) as conn:                   # a row from before 1.6.0: no radius, its body has one
         conn.execute("UPDATE deposit SET planet_radius = NULL WHERE body_id = (SELECT id FROM body "

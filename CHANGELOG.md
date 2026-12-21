@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1
+
+- Bromellite is no surface material any more (as plugin 8.7.3): a deposit or seen set with it is skipped with "not a surface material"; out of the worth table. No database change; none was ever stored (Lightsail 2026-12-21: 0 deposits, 0 seen).
+- Tests: deposits_server_e2e 21 and seen_server_e2e 10 send a Bromellite one and see it skipped.
+
 ## 2.5.0
 
 Database change: new table `seen`; run `upgrade` (the server refuses the old db and names it). No change needed in the plugin: plugins before 8.8.0 send and get what they did before.

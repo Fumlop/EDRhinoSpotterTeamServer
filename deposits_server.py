@@ -197,9 +197,10 @@ FRESH_HOURS = deposits_config.get('FRESH_HOURS', 48)
 EARLIEST = datetime.datetime(2014, 12, 16)
 
 # Surface materials, as the plugin's rs_core/spotmark.MATERIALS (EDRhinoSpotter);
-# others are refused (the plugin drops them on download).
+# others are refused (the plugin drops them on download). Bromellite out since 2.5.1 (plugin
+# 8.7.3): rings only, no surface location carries it; none was ever stored.
 MATERIALS = frozenset(m.lower() for m in (
-    "Alexandrite", "Bastnasite", "Bromellite", "Copper", "Deuterium",
+    "Alexandrite", "Bastnasite", "Copper", "Deuterium",
     "Diamond", "Gold", "Grandidierite", "Haematite", "Helium", "Helium-3",
     "Iridium", "Jadeite", "Lithium", "Low Temp Diamonds", "Magnesite",
     "Methanol Monohydrate Crystals", "Monazite", "Olivine", "Osmium",
