@@ -1059,6 +1059,26 @@ def deposits_filter_checks(first_env, admin_port):
         spot(70, "Same place"), {**spot(70, "Same place"), "material": "Ruby"}, {**spot(70, "Same place"), "body": "Same place b"}]}).json()["new"]
     check("34 same spot: 119 m apart one row, 121 m two, north and east; another material or body at the same place: its own row",
           made == east == {119: 1, 121: 2} and other == 3, f"{made}, {east}, {other}")
+
+    # Many 1..25 uploaded n minutes ahead: the 20 newest are 6..25. Many 2 without an amount.
+    requests.post(base + "/submit", timeout=10, json={"access_key": key, "deposits": [
+        spot(n, "Many", amount=None if n == 2 else "Low") for n in range(1, 26)]})
+    with contextlib.closing(sqlite3.connect(env["DEPOSITS_DB"])) as conn, conn:
+        for n in range(1, 26):
+            ahead = f"{now + datetime.timedelta(minutes=n):%Y-%m-%d %H:%M:%S.%f}"
+            conn.execute("UPDATE deposit SET uploaded_time = ? WHERE body_id = (SELECT id FROM body WHERE name = ?)", (ahead, f"Many {n}"))
+
+    def many(**params):
+        text = requests.get(admin + "/deposits", params=params, auth=auth, timeout=10).text
+        return sorted(int(n) for n in re.findall(r"<td>Many (\d+)</td>", text)), text
+
+    newest, plain = many()
+    every, searched = many(q="Many")
+    check("34 no filter: the 20 newest uploads, no column Amount; a search: all of them with Amount, empty where none was sent (2.4.1)",
+          newest == list(range(6, 26)) and "The newest 20 uploads: 1 system, 20 deposits" in plain and ">Amount</th>" not in plain
+          and every == list(range(1, 26)) and '<th scope="col">Amount</th>' in searched
+          and searched.count('<td class="mono">3</td><td>Low</td>') == 24 and searched.count('<td class="mono">3</td><td></td>') == 1,
+          f"{newest}, {every}")
     from rs_core import medal, palette
     style = requests.get(admin + "/login", timeout=10).text
     theirs = {name: getattr(palette, name.upper()) for name in ("bronze", "silver", "gold")}

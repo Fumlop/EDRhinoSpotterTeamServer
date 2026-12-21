@@ -50,8 +50,10 @@ if TEAM_URL.startswith(('https://', 'http://')):
 # Bytes of a form; the longest is a commander name.
 MAX_FORM = 16 * 1024
 
-# Deposits on the Deposits page, newest uploads first; then grouped by system.
+# Deposits on the Deposits page, newest uploads first; then grouped by system. NEWEST without a
+# filter, LIST_MAX with one.
 LIST_MAX = 2000
+NEWEST = 20
 
 # As deposits_server.MAX_NAME.
 MAX_NAME = 64
@@ -224,7 +226,7 @@ b.gold { color: #f5c542; } b.silver { color: #c4ccd6; } b.bronze { color: #cd7f3
 /* No medal: its 20px and the gap stay free. */
 .sys summary > b + .mono { margin-left: 32px; }
 .scroll { overflow-x: auto; padding: 0 16px 12px 36px; }
-/* SPOT_COLUMNS and 82px for Delete: no sideways scrolling in a window of 1440px. */
+/* SPOT_WIDTHS and 82px for Delete: no sideways scrolling in a window of 1440px. */
 .spots { table-layout: fixed; min-width: 1105px; font-size: 13px; } .spots td { overflow-wrap: anywhere; }
 .spots th, .spots td { padding-right: 10px; }
 .spots .mono, .spots button { white-space: nowrap; }
@@ -1621,9 +1623,9 @@ def _rigs(rigs):
     return f'<span class="medal {medal}" title="{rigs} rigs">{rigs}</span>' if medal else _e(rigs)
 
 
-def _deposit_row(d, back, place):
+def _deposit_row(d, back, place, amount):
     """One table row of the Deposits page; a Delete form unless already deleted. `place`: most
-    rigs at its location (_best_rigs)."""
+    rigs at its location (_best_rigs). `amount`: with the column Amount."""
     if d.deleted_time:
         action = f'deleted {_e(_when(d.deleted_time))}'
     else:
@@ -1639,27 +1641,35 @@ def _deposit_row(d, back, place):
     where = ''
     if d.latitude is not None and d.longitude is not None:
         where = f'{d.latitude:.4f}, {d.longitude:.4f}'
+    level = f'<td>{_e(d.amount.name if d.amount else "")}</td>' if amount else ''
 
     return (f'<tr{" class=dim" if d.deleted_time else ""}>'
             f'<td>{_e(d.body.name)}</td><td>{_e(d.material.name)}</td>'
             f'<td class="mono"><b class="{_medal(place)}">{_e(d.location)}</b></td>'
             f'<td class="mono">{_e(d.rigs) if d.depleted or d.deleted_time else _rigs(d.rigs)}</td>'
-            f'<td class="mono">{where}</td><td>{_e(spotter)}</td>'
+            f'{level}<td class="mono">{where}</td><td>{_e(spotter)}</td>'
             f'<td class="mono">{_e(_when(d.uploaded_time))}</td><td>{depleted}</td>'
             f'<td>{action}</td></tr>')
 
 
-# Widths in px, the same in every system's table: body (34 characters), material, location, rigs,
-# lat/lon, spotter (20 characters), uploaded, depleted; the last column takes the rest. Longer
-# names wrap.
-SPOT_COLUMNS = '<colgroup>' + ''.join(
-    f'<col style="width:{width}px">' for width in (228, 140, 38, 42, 158, 170, 165, 82)
-) + '<col></colgroup>'
+# Widths in px, the same in every system's table: body (29 characters), material, location, rigs,
+# amount (a filtered list only), lat/lon, spotter (16 characters), uploaded, depleted; the last
+# column takes the rest. Longer names wrap.
+SPOT_WIDTHS = (196, 140, 38, 42, 64, 158, 138, 165, 82)
 
 
-def _system_block(name, deposits, back, open_all, best, hidden):
+def _spot_columns(amount):
+    """<colgroup> of SPOT_WIDTHS, without the amount's unless `amount`."""
+    widths = SPOT_WIDTHS if amount else SPOT_WIDTHS[:4] + SPOT_WIDTHS[5:]
+    cols = ''.join(f'<col style="width:{width}px">' for width in widths)
+
+    return f'<colgroup>{cols}<col></colgroup>'
+
+
+def _system_block(name, deposits, back, open_all, best, hidden, amount):
     """A folded system on the Deposits page: medal of its best spot (`best`: _best_rigs),
-    count, first 4 materials, table of its deposits. `hidden`: ids of blacklisted systems."""
+    count, first 4 materials, table of its deposits. `hidden`: ids of blacklisted systems.
+    `amount`: with the column Amount."""
     deposits.sort(key=lambda d: (d.body.name, d.location or 0, d.material.name))
 
     gone = sum(1 for d in deposits if d.deleted_time)
@@ -1672,9 +1682,12 @@ def _system_block(name, deposits, back, open_all, best, hidden):
     if len(materials) > 4:
         summary += ' · ...'
 
-    header = SPOT_COLUMNS + _heads('Body', 'Material', 'Loc', 'Rigs', 'Lat, Lon', 'Spotted by',
-                                   'Uploaded', 'Depleted', '')
-    rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0))
+    heads = ['Body', 'Material', 'Loc', 'Rigs', 'Lat, Lon', 'Spotted by', 'Uploaded', 'Depleted',
+             '']
+    if amount:
+        heads.insert(4, 'Amount')
+    header = _spot_columns(amount) + _heads(*heads)
+    rows = ''.join(_deposit_row(d, back, best.get((d.system_id, d.body_id, d.location), 0), amount)
                    for d in deposits)
 
     ids = {d.system_id for d in deposits}
@@ -1688,11 +1701,11 @@ def _system_block(name, deposits, back, open_all, best, hidden):
             f'<div class="scroll"><table class="spots">{header}{rows}</table></div></details>')
 
 
-def _find_statement(q, commander, state, since, medal):
+def _find_statement(q, commander, state, since, medal, limit):
     """Deposits matching `q` (system, body or material name), spotter `commander` and `state`
     ('active', 'depleted': without deleted ones; 'deleted'; '': all), from the day `since` on (date
     or None: of the Depleted mark, the delete, else the upload), newest upload first,
-    at most LIST_MAX. `medal`: a name of MEDALS, or ''."""
+    at most `limit`. `medal`: a name of MEDALS, or ''."""
     Deposit = deposits_orm.Deposit
 
     statement = (sa.select(Deposit)
@@ -1729,10 +1742,10 @@ def _find_statement(q, commander, state, since, medal):
     if since:
         statement = statement.where(day >= datetime.datetime.combine(since, datetime.time()))
 
-    relations = (Deposit.system, Deposit.body, Deposit.material, Deposit.commander)
+    relations = (Deposit.system, Deposit.body, Deposit.material, Deposit.commander, Deposit.amount)
     load = [sqlalchemy.orm.selectinload(r) for r in relations]
 
-    return statement.options(*load).order_by(Deposit.uploaded_time.desc()).limit(LIST_MAX)
+    return statement.options(*load).order_by(Deposit.uploaded_time.desc()).limit(limit)
 
 
 def _options(chosen, choices):
@@ -1751,8 +1764,13 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
     except ValueError:
         since = None
 
+    # Filtered: every match, with the amount. Else the NEWEST uploads only.
+    filtered = bool(q or commander or state or since or medal)
+    limit = LIST_MAX if filtered else NEWEST
+
     with deposits_orm.SessionFactory() as session:
-        rows = session.scalars(_find_statement(q, commander, state, since, medal)).all()
+        statement = _find_statement(q, commander, state, since, medal, limit)
+        rows = session.scalars(statement).all()
         best = _best_rigs(session)
         hidden = deposits_util.blacklisted_systems(session)
 
@@ -1769,12 +1787,12 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
         systems.setdefault(d.system.name if d.system else '(no system)', []).append(d)
 
     open_all = bool(q or commander or since or medal or state in ('depleted', 'deleted'))
-    lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden)
+    lines = ''.join(_system_block(name, systems[name], back, open_all, best, hidden, filtered)
                     for name in sorted(systems, key=str.lower))
     lines = lines or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
 
     capped = ''
-    if len(rows) == LIST_MAX:
+    if filtered and len(rows) == LIST_MAX:
         capped = f'<p class="bad">Only the newest {LIST_MAX} shown: narrow the search.</p>'
 
     # Deletes every deposit of theirs: not offered beside a filtered list.
@@ -1785,6 +1803,9 @@ def find(q: str = '', commander: str = '', state: str = '', since: str = '',
                         owner.name, 'Delete all')
 
     counts = f'{_plural(len(systems), "system")}, {_plural(len(rows), "deposit")}'
+    if not filtered:
+        counts = (f'The newest {_plural(len(rows), "upload")}: {counts}; '
+                  f'a search shows all, with the amount')
     states = _options(state, (('', 'All'), ('active', 'Active'), ('depleted', 'Depleted'),
                               ('deleted', 'Deleted')))
     medals = _options(medal, (('', 'Any rigs'), ('gold', 'Gold (6+ rigs)'),
