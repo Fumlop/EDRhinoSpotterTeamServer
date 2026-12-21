@@ -179,6 +179,16 @@ TERRAIN_WORD = re.compile('[a-z]{1,10}')
 # Fresh new deposits per commander per 24 h; a batch with a fresh new one over it: 429.
 NEW_PER_DAY = deposits_config.get('NEW_PER_DAY', 250)
 
+# New seen rows (one per material) per commander per 24 h; over it the batch gets 429.
+# 50 locations x 38 materials = 1,900, one full batch.
+SEEN_PER_DAY = deposits_config.get('SEEN_PER_DAY', 2000)
+
+# Highest seen location number; the plugin uses 1..50 (spotmark.MAX_LOCATION).
+MAX_LOCATION = 999
+
+# Sent in every 200: what this server takes beside deposits. Plugin 8.8.0 sends "seen" only then.
+FEATURES = ['seen']
+
 # Fresh: marked_at missing or within 48 h; older bookmarks (first sync) are not limited.
 FRESH_HOURS = deposits_config.get('FRESH_HOURS', 48)
 
@@ -346,6 +356,158 @@ def clean_entry(entry):
     }
 
     return fields, ''
+
+
+def clean_seen(entry):
+    """One posted seen set -> (fields dict, '') or (None, reason). Unknown keys are ignored
+    (a note sent by a later plugin, too)."""
+    if not isinstance(entry, dict):
+        return None, 'not an object'
+
+    for field in ('system', 'body'):
+        if not _name(entry.get(field)):
+            return None, f'{field} not a name'
+
+    location = entry.get('location')
+    if not _integer(location, MAX_LOCATION) or location < 1:
+        return None, f'location not an integer in 1..{MAX_LOCATION}'
+
+    materials = entry.get('materials')
+    if not isinstance(materials, list) or len(materials) > len(MATERIALS):
+        return None, f'materials not a list of at most {len(MATERIALS)}'
+
+    names = {}
+    for name in materials:
+        if not isinstance(name, str) or name.strip().lower() not in MATERIALS:
+            return None, 'materials: not a surface material'
+        if name.strip().lower() in names:
+            return None, 'materials: a material twice'
+        names[name.strip().lower()] = name.strip()
+
+    try:
+        saved_at = _time(entry.get('saved_at'))
+    except (ValueError, OverflowError) as exc:
+        return None, f'bad date: {exc}'
+
+    latest = _utc(datetime.datetime.now(datetime.timezone.utc)) + datetime.timedelta(days=1)
+    if saved_at is None or not EARLIEST <= saved_at <= latest:
+        return None, 'saved_at missing, before 2014-12-16 or over 24 h ahead (UTC)'
+
+    address = entry.get('system_address')
+    body_id = entry.get('body_id')
+
+    return {'system': entry['system'].strip(), 'body': entry['body'].strip(),
+            'system_address': address if _integer(address, MAX_ADDRESS) else None,
+            'body_id': body_id if _integer(body_id, MAX_BODY_ID) else None,
+            'location': location, 'materials': sorted(names.values()), 'saved_at': saved_at}, ''
+
+
+def store_seen(session, commander, fields, now):
+    """This commander's set at one location replaces their stored one: a material new to it is
+    added, one dropped gets deleted_time, one back loses it; each change takes the next seen rev.
+    A set older than the stored one (saved_at) is ignored. Returns (new rows, 'new' | 'changed'
+    | 'same')."""
+    Seen = deposits_orm.Seen
+    system = deposits_util.get_system(session, fields['system'], fields['system_address'])
+    body = deposits_util.get_body(session, system, fields['body'], fields['body_id'])
+
+    if fields['system_address'] is not None and system.address is None:
+        system.address = fields['system_address']
+
+    if fields['body_id'] is not None and body.journal_id is None:
+        body.journal_id = fields['body_id']
+
+    statement = sqlalchemy.select(Seen).where(Seen.commander_id == commander.id,
+                                              Seen.body_id == body.id,
+                                              Seen.location == fields['location'])
+    stored = {row.material.name.lower(): row for row in session.scalars(statement).all()}
+    latest = max((row.saved_time for row in stored.values()), default=None)
+
+    if latest is not None and fields['saved_at'] < latest:
+        return 0, 'same'
+
+    wanted = {name.lower(): name for name in fields['materials']}
+    rev = deposits_util.top_seen_rev(session)
+    added = changed = 0
+
+    for key, name in wanted.items():
+        row = stored.get(key)
+        if row is None:
+            material = deposits_util.get_or_add(session, deposits_orm.Material, name)
+            row = Seen(system=system, body=body, location=fields['location'], material=material,
+                       commander=commander, uploaded_time=now, saved_time=fields['saved_at'])
+            session.add(row)
+            added += 1
+        elif row.deleted_time is None:
+            row.saved_time = fields['saved_at']
+            continue
+        else:
+            row.deleted_time = None
+            changed += 1
+
+        rev += 1
+        row.rev, row.saved_time = rev, fields['saved_at']
+
+    for key, row in stored.items():
+        if key not in wanted and row.deleted_time is None:
+            rev += 1
+            row.rev, row.deleted_time, row.saved_time = rev, now, fields['saved_at']
+            changed += 1
+
+    session.flush()
+
+    if not stored:
+        return added, 'new' if added else 'same'
+
+    return added, 'changed' if added or changed else 'same'
+
+
+def _seen_entry(row):
+    """One seen row as the download sends it; "deleted": true only on a deleted one."""
+    entry = {'id': row.id, 'system': _name_of(row.system), 'system_address': row.system.address,
+             'body': _name_of(row.body), 'body_id': row.body.journal_id, 'location': row.location,
+             'material': _name_of(row.material), 'seen_by': _name_of(row.commander),
+             'saved_at': _iso(row.saved_time), 'rev': row.rev}
+
+    if row.deleted_time is not None:
+        entry['deleted'] = True
+
+    return entry
+
+
+# As _full, for seen_changes: commander id -> (`seen_after` of the next page, highest seen rev at
+# the start of their full download).
+_seen_full = {}
+
+
+def seen_changes(session, commander_id, after):
+    """Seen rows with rev > `after`, oldest change first, at most PAGE -> (rev to ask from next,
+    list, more). Deleted rows listed with "deleted": true, except in a full download (`after` 0 or
+    above the highest: db replaced) and its next pages up to the rev it started at (_seen_full).
+    Blacklisted systems as for deposits (`gets_blacklisted`)."""
+    Seen = deposits_orm.Seen
+    top = deposits_util.top_seen_rev(session)
+    next_page, full_to = _seen_full.get(commander_id, (None, 0))
+    if after == 0 or after > top:
+        after, full_to = 0, top
+    elif after != next_page:
+        full_to = 0
+
+    load = [sqlalchemy.orm.selectinload(relation)
+            for relation in (Seen.system, Seen.body, Seen.material, Seen.commander)]
+    statement = (sqlalchemy.select(Seen).where(Seen.rev > after).options(*load)
+                 .order_by(Seen.rev).limit(PAGE))
+    rows = session.scalars(statement).all()
+
+    commander = session.get(deposits_orm.Commander, commander_id)
+    hidden = set() if commander.gets_blacklisted else deposits_util.blacklisted_systems(session)
+    out = [_seen_entry(row) for row in rows
+           if row.system_id not in hidden and (row.deleted_time is None or row.rev > full_to)]
+    last = rows[-1].rev if rows else after
+    if full_to:
+        _seen_full[commander_id] = (last, full_to)
+
+    return last, out, last < top
 
 
 def _state(deposit):
@@ -671,8 +833,10 @@ def health():
 
 
 def _check_request(data):
-    """The request's (access_key, deposits, after, with_deleted); the key without whitespace
-    around it (pasted along). Raises HTTPException 401, 400 or 413."""
+    """The request's (access_key, deposits, after, with_deleted, seen, seen_after); the key without
+    whitespace around it (pasted along). Raises HTTPException 401, 400 or 413. `seen` and
+    `seen_after` (plugin 8.8.0) never fail a request: not a list / not an integer is logged and
+    read as not sent."""
     access_key = data.get('access_key')
     if isinstance(access_key, str):
         access_key = access_key.strip()
@@ -697,7 +861,20 @@ def _check_request(data):
     features = data.get('features')
     with_deleted = isinstance(features, list) and 'deleted' in features
 
-    return access_key, deposits, after, with_deleted
+    seen = data.get('seen')
+    if seen is not None and not isinstance(seen, list):
+        logger.warning('submit: "seen" not a list, ignored')
+    seen = seen if isinstance(seen, list) else []
+    if len(seen) > MAX_BATCH:
+        logger.warning(f'submit: "seen" over {MAX_BATCH} entries, the first {MAX_BATCH} taken')
+        seen = seen[:MAX_BATCH]
+
+    seen_after = data.get('seen_after')
+    if seen_after is not None and not _integer(seen_after, MAX_REV):
+        logger.warning(f'submit: "seen_after" not an integer 0..{MAX_REV}, ignored')
+        seen_after = None
+
+    return access_key, deposits, after, with_deleted, seen, seen_after
 
 
 def _new_today(session, commander, now):
@@ -743,9 +920,43 @@ def _store_entries(session, commander, deposits, counts, now):
     return fresh
 
 
-def _write_batch(commander_id, deposits, token, counts, now):
-    """Store a batch under WRITE_LOCK, adding to `counts`; issue an upload token when the
-    access key was sent (`token` None). Returns (commander, issued token or None).
+def _store_seen(session, commander, seen, counts, now):
+    """Clean and store each seen set, adding to `counts`. Returns the number of new rows."""
+    added = 0
+
+    for index, entry in enumerate(seen):
+        fields, reason = clean_seen(entry)
+
+        if fields is None:
+            counts['skipped'] += 1
+            logger.warning(f'submit: CMDR {commander.name!r}, seen {index} skipped: {reason}')
+            continue
+
+        rows, result = store_seen(session, commander, fields, now)
+        counts[result] += 1
+        added += rows
+
+        if result != 'same':
+            logger.info(f'submit: seen {result} {fields["body"]!r} loc {fields["location"]}, '
+                        f'{len(fields["materials"])} materials, CMDR {commander.name!r}')
+
+    return added
+
+
+def _seen_today(session, commander, now):
+    """Seen rows this commander added in the last 24 h."""
+    Seen = deposits_orm.Seen
+    statement = (sqlalchemy.select(sqlalchemy.func.count(Seen.id))
+                 .where(Seen.commander_id == commander.id,
+                        Seen.uploaded_time > now - datetime.timedelta(days=1)))
+
+    return session.scalar(statement)
+
+
+def _write_batch(commander_id, deposits, token, counts, now, seen=(), seen_counts=None):
+    """Store a batch (deposits, and seen sets into `seen_counts`) under WRITE_LOCK, adding to
+    `counts`; issue an upload token when the access key was sent (`token` None). Returns
+    (commander, issued token or None).
     Raises HTTPException 401 (key disabled since the check), 429 (daily limit), 500.
     Details: docs/code.md#deposits_server
     """
@@ -756,6 +967,7 @@ def _write_batch(commander_id, deposits, token, counts, now):
             raise fastapi.HTTPException(status_code=401, detail="Invalid access key")
 
         new_today = _new_today(session, commander, now)
+        seen_today = _seen_today(session, commander, now) if seen else 0
 
         try:
             fresh = _store_entries(session, commander, deposits, counts, now)
@@ -765,6 +977,13 @@ def _write_batch(commander_id, deposits, token, counts, now):
                 logger.warning(f'submit: CMDR {commander.name!r} over {NEW_PER_DAY} new deposits '
                                f'in 24 h, batch refused')
                 raise fastapi.HTTPException(status_code=429, detail="Daily limit of new deposits")
+
+            added = _store_seen(session, commander, seen, seen_counts, now) if seen else 0
+            if added and seen_today + added > SEEN_PER_DAY:
+                session.rollback()
+                logger.warning(f'submit: CMDR {commander.name!r} over {SEEN_PER_DAY} new seen '
+                               f'materials in 24 h, batch refused')
+                raise fastapi.HTTPException(status_code=429, detail="Daily limit of seen materials")
 
             issued = deposits_util.issue_token(session, commander, now) if token is None else None
             session.commit()
@@ -786,7 +1005,7 @@ def submit(data: dict):
     Contract: EDRhinoSpotter docs/UPLOAD.md, README.md.
     Details: docs/code.md#deposits_server
     """
-    access_key, deposits, after, with_deleted = _check_request(data)
+    access_key, deposits, after, with_deleted, seen, seen_after = _check_request(data)
 
     # Key check before WRITE_LOCK: a request with a wrong key never waits for or blocks a write.
     now = _utc(datetime.datetime.now(datetime.timezone.utc))
@@ -805,16 +1024,21 @@ def submit(data: dict):
         raise fastapi.HTTPException(status_code=429, detail="Too many requests")
 
     counts = {'new': 0, 'changed': 0, 'same': 0, 'skipped': 0}
+    seen_counts = dict.fromkeys(counts, 0)
     issued = None
 
     # An empty poll with a token writes nothing: no WRITE_LOCK.
-    if deposits or token is None:
-        commander, issued = _write_batch(commander.id, deposits, token, counts, now)
+    if deposits or seen or token is None:
+        commander, issued = _write_batch(commander.id, deposits, token, counts, now, seen,
+                                         seen_counts)
 
     via = 'access key' if token is None else 'upload token'
     logger.info(f'submit: CMDR {commander.name} via {via}{", new upload token" if issued else ""}')
 
-    answer = {"status": "ok", **counts}
+    answer = {"status": "ok", **counts, "features": FEATURES}
+    # "seen" is the download list, as "deposits".
+    if seen:
+        answer['seen_counts'] = seen_counts
     if issued:
         answer.update(upload_token=issued.token, expires=issued.expires.isoformat() + 'Z')
 
@@ -832,5 +1056,16 @@ def submit(data: dict):
             if page:
                 logger.info(f'submit: CMDR {commander.name} downloads {len(page)} '
                             f'after rev {after}')
+
+        # Seen rows on their own counter: "seen_rev" tells 8.8.0 there is something to fetch.
+        if seen_after is None:
+            answer['seen_rev'] = deposits_util.top_seen_rev(session)
+        else:
+            seen_rev, rows, seen_more = seen_changes(session, commander.id, seen_after)
+            answer.update(seen_rev=seen_rev, seen_more=seen_more, seen=rows)
+
+            if rows:
+                logger.info(f'submit: CMDR {commander.name} downloads {len(rows)} seen '
+                            f'after seen rev {seen_after}')
 
     return answer

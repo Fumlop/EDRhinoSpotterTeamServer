@@ -304,10 +304,11 @@ needed stops the start with a message naming the key.
 |---|---|---|
 | `HOST`, `PORT`, `LIMIT_CONCURRENCY` | 127.0.0.1, 9000, 20 | Upload server, read by `run_server` |
 | `DEPOSITS_DB` | `ed_deposits.db` beside the server | Database path |
-| `MAX_BATCH`, `MAX_BODY` | 50, 262144 | Deposits and bytes per request (413 above) |
+| `MAX_BATCH`, `MAX_BODY` | 50, 262144 | Deposits, seen sets and bytes per request (413 above) |
 | `RATE_PER_MIN` | 120 | Requests per minute per key (429 above) |
 | `NEW_PER_DAY`, `FRESH_HOURS` | 250, 48 | New fresh deposits per commander in 24 h |
-| `PAGE` | 200 | Deposits per download answer |
+| `SEEN_PER_DAY` | 2000 | New seen materials per commander in 24 h (429 above); one row per material and location |
+| `PAGE` | 200 | Deposits, and seen materials, per download answer |
 | `TOKEN_DAYS` | 42 | Upload token lifetime, days |
 | `BACKUP_HOURS`, `BACKUPS_KEPT` | 24, 14 | Backup interval, copies kept |
 | `LOG_DAYS`, `LOG_MB` | 14, 10 | Log: days kept (and files kept), MB per file; see [Log](#log) |

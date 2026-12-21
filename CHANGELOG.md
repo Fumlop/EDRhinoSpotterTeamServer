@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.0 (deferred, not released)
+
+Database change: new table `seen`; run `upgrade` (the server refuses the old db and names it). No change needed in the plugin: plugins before 8.8.0 send and get what they did before.
+
+- Seen materials (plugin 8.8.0): a commander's materials seen at a mining location without a bookmark come in `"seen"` beside `"deposits"`, one set per body and location. The server keeps one row per material in table `seen`; a newer set of the same commander and location replaces the older one (dropped materials marked deleted, `[]` removes all), an older `saved_at` is ignored. A note is not sent; unknown keys are ignored.
+- Teammates get the seen materials in pages after `"seen_after"`, on a counter of their own (`seen_rev`): a plugin that updates later still gets every row stored before. Blacklisted systems and deleted rows as for deposits.
+- Every 200 answer has `"features": ["seen"]`; plugin 8.8.0 sends seen materials only then. `"seen"` not a list, or `"seen_after"` not a number, is logged and ignored, never refused.
+- New setting `SEEN_PER_DAY` (2000): new seen rows per commander in 24 h; over it the batch gets 429.
+- Seen materials are not shown on the admin pages.
+
 ## 2.4.2
 
 No database change. No change in the plugin.
