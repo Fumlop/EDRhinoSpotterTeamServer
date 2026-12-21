@@ -594,7 +594,7 @@ All times are naive UTC. The exact DDL: `sqlite3 ed_deposits.db .schema`.
 
 | | |
 |---|---|
-| `POST /submit` | `{"access_key": "<key or upload token>", "deposits": [...]}` from the plugin. 200: `{"status": "ok", "new", "changed", "same", "skipped", "rev"}` (`rev` not for a commander on trial), plus `upload_token` and `expires` when a new token is due. With `"after": <rev>`: `rev`, `more`, `deposits` (changed after that rev, 200 at most; `"features": ["deleted"]` adds deleted ones). 400: no `deposits` list, or `after` not an integer 0..2^62. 401: key or token missing, unknown, expired or disabled. 413, 429: limits above. |
+| `POST /submit` | `{"access_key": "<key or upload token>", "deposits": [...]}` from the plugin. 200: `{"status": "ok", "new", "changed", "same", "skipped", "rev"}` (`rev` not for a commander on trial), plus `upload_token` and `expires` when a new token is due. With `"after": <rev>`: `rev`, `more`, `deposits` (changed after that rev, 200 at most; `"features": ["deleted"]` adds deleted ones). Every 200 has `"features": ["seen"]` and `seen_rev`. Plugin 8.8.0 also sends `"seen": [{system, system_address, body, body_id, location, materials, saved_at}]` (answer `seen_counts`) and `"seen_after": <seen rev>` (answer `seen_rev`, `seen_more`, `seen`); either one malformed is ignored. 400: no `deposits` list, or `after` not an integer 0..2^62. 401: key or token missing, unknown, expired or disabled. 413 (over 50 deposits or seen sets), 429: limits above. |
 | `GET /health` | `{"status": "ok"}`, no key needed |
 
 What the plugin sends: [docs/UPLOAD.md](https://github.com/Fumlop/EDRhinoSpotter/blob/main/docs/UPLOAD.md) in the

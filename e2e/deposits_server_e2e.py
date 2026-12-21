@@ -959,7 +959,7 @@ def blacklist_checks(first_env, admin_port):
     proc, base = start_server(EXAMPLE, env, "blacklist2.log")
     log = log_text("blacklist.log")
     check("36 the list outlives a restart; the log names each change", set(pages(bob)[0]).isdisjoint({10, 11})
-          and "blacklist: 'cORE', address None added" in log and "removed, 10 deposits shared again" in log
+          and "blacklist: 'cORE', address None added" in log and "removed, 10 deposits, 0 seen materials shared again" in log
           and "commander 'Cleo' blacklisted systems on, 3 deposits" in log and "commander 'Cleo' blacklisted systems off" in log and "Traceback" not in log)
     stop_server(proc)
 

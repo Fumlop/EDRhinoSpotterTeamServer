@@ -1,12 +1,13 @@
 """Seen materials: upload, store, download (2.5.0). Premise: e2e/seen_server.md
 
-    py -3.13 e2e/seen_server_e2e.py        the plugin's Python (3.13, requests); .venv here; about 30 s
+    py -3.13 e2e/seen_server_e2e.py      the plugin's Python (3.13, requests); .venv here; ~30 s
     git tag v2.4.2 here
 
 Writes e2e/out/seen_server_e2e/report.txt; exit 0 when every check passes. All names are made up.
 """
 import io
 import os
+import re
 import pathlib
 import socket
 import sqlite3
@@ -30,6 +31,16 @@ BODY = f'{SYSTEM} 2 a'
 PAGE = 5                    # server PAGE for this run: paging shows with a few rows
 SEEN_PER_DAY = 60
 
+PASSWORD = 'e2e-Seen-' + 'q7Lm3Xc9Tb'
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+ADMIN = f'http://127.0.0.1:{free_port()}'
 lines = []
 running = []
 URL = {}
@@ -43,7 +54,8 @@ def check(name, ok, detail=''):
 def settings():
     return {**os.environ, 'DEPOSITS_DB': str(DB), 'DEPOSITS_ENV': str(OUT / 'none.env'),
             'LOG_DIR': str(OUT / 'logs'), 'PID_FILE': str(OUT / 'server.pid'),
-            'ADMIN_PASSWORD': '', 'TEAMSERVER_RELEASES': 'http://127.0.0.1:9',
+            'ADMIN_PASSWORD': PASSWORD, 'ADMIN_PORT': ADMIN.rsplit(':', 1)[1],
+            'TEAMSERVER_RELEASES': 'http://127.0.0.1:9',
             'PAGE': str(PAGE), 'SEEN_PER_DAY': str(SEEN_PER_DAY), 'RATE_PER_MIN': '10000'}
 
 
@@ -55,9 +67,7 @@ def cli(code, *args):
 
 def start(code):
     """The server in `code` on DB; its /submit address."""
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
+    port = free_port()
     with open(OUT / f'{code.name}.log', 'ab') as log:
         command = [VPY, '-m', 'uvicorn', 'deposits_server:app', '--port', str(port)]
         running.append(subprocess.Popen(command, cwd=code, env=settings(), stdout=log, stderr=log))
@@ -223,16 +233,25 @@ def store():
            seen_set(3, ['Gold'], '2026-12-21T17:00:00Z', body=''),
            'junk']
     good = seen_set(4, ['Gold'], '2026-12-21T17:00:00Z', note='north rim', colour='red')
+    # Each bad set alone: a bad one stored while a good one is skipped cannot even out.
+    alone = [post('Cleo', seen=[one]) for one in bad]
+    stored_bad = query('SELECT count(*) FROM seen')[0][0] - n
     status, answer = post('Cleo', seen=bad + [good])
-    check('10 9 bad sets skipped, the good one (with unknown keys note, colour) stored',
-          status == 200 and answer.get('seen_counts') == {'new': 1, 'changed': 0, 'same': 0,
-                                                           'skipped': 9}
-          and query('SELECT count(*) FROM seen')[0][0] == n + 1, str(answer.get('seen_counts')))
+    check('10 each of 9 bad sets alone: 200, skipped 1, nothing stored; in one batch with a good '
+          'one (unknown keys note, colour): skipped 9, the good one stored',
+          all(code == 200 and got.get('seen_counts', {}).get('skipped') == 1 for code, got in alone)
+          and stored_bad == 0 and status == 200
+          and answer.get('seen_counts') == {'new': 1, 'changed': 0, 'same': 0, 'skipped': 9}
+          and query('SELECT count(*) FROM seen')[0][0] == n + 1,
+          f'{[got.get("seen_counts", got) for _, got in alone]} '
+          f'{stored_bad} stored, {answer.get("seen_counts")}')
 
     codes = [post('Cleo', seen=value)[0] for value in ('x', 5, {'a': 1}, None)]
     codes += [post('Cleo', seen_after=value)[0] for value in ('x', -1, 2 ** 70, 1.5)]
-    check('11 "seen" not a list, "seen_after" not an integer: 200 each, ignored',
-          codes == [200] * 8, str(codes))
+    over = post('Cleo', seen=[seen_set(i, ['Gold'], '2026-12-21T17:00:00Z')
+                              for i in range(1, 52)])[0]
+    check('11 "seen" not a list, "seen_after" not an integer: 200 each, ignored; 51 seen sets '
+          '(MAX_BATCH 50): 413', codes == [200] * 8 and over == 413, f'{codes} {over}')
 
     status, answer = post('Ada')
     check('12 deposit rev not moved by seen rows (plugins before 8.8.0 poll nothing)',
@@ -275,6 +294,33 @@ def teammates():
           f'{len(hidden)} / {len(shown)} in {pages} pages of {total} rows')
     with sqlite3.connect(DB) as conn:
         conn.execute('DELETE FROM blacklist')
+        conn.execute("UPDATE commander SET gets_blacklisted = 0 WHERE name = 'Cleo'")
+
+    # Admin UI: on the list, off again. Bob's plugin is past every seen rev by then.
+    login = requests.post(ADMIN + '/login', data={'name': '', 'password': PASSWORD}, timeout=10,
+                          headers={'Sec-Fetch-Site': 'same-origin'}, allow_redirects=False)
+    cookie = {'Cookie': login.headers.get('Set-Cookie', '').split(';')[0],
+              'Sec-Fetch-Site': 'same-origin'}
+
+    def press(path, **data):
+        return requests.post(ADMIN + path, data=data, headers=cookie, timeout=10,
+                             allow_redirects=False).status_code
+
+    _, bob_rev, _ = download('Bob', top)
+    added = press('/blacklist', name=SYSTEM)
+    entry_id = query('SELECT id FROM blacklist')[0][0]
+    removed = press(f'/blacklist/{entry_id}/remove')
+    again, last, _ = download('Bob', bob_rev)
+    live = {(e['seen_by'], e['location'], e['material']) for e in shown}
+    log = ''.join(p.read_text(encoding='utf-8') for p in (OUT / 'logs').glob('*'))
+    said = re.search(r'removed, \d+ deposits, (\d+) seen materials shared again', log)
+    check('15b system off the blacklist (admin UI): the 9 live seen rows sent again with new '
+          'seen revs, no deleted one; the log names the count',
+          (added, removed) == (303, 303) and len(again) == 9 and last > bob_rev
+          and {(e['seen_by'], e['location'], e['material']) for e in again} == live
+          and not any(e.get('deleted') for e in again) and said and said[1] == '9',
+          f'{added} {removed}, {len(again)} rows, rev {bob_rev} -> {last}, '
+          f'{said[0] if said else "no log line"}')
 
 
 def limit():

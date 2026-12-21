@@ -613,7 +613,9 @@ def top_rev(session):
 
 def top_seen_rev(session):
     """max(seen.rev), 0 for none. Its own counter: deposit downloads never see it."""
-    return session.scalar(sa.select(sa.func.max(deposits_orm.Seen.rev))) or 0
+    statement = sa.select(sa.func.max(deposits_orm.Seen.rev))
+
+    return session.scalar(statement) or 0
 
 
 def next_rev(session):

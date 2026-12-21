@@ -183,7 +183,8 @@ NEW_PER_DAY = deposits_config.get('NEW_PER_DAY', 250)
 # 50 locations x 38 materials = 1,900, one full batch.
 SEEN_PER_DAY = deposits_config.get('SEEN_PER_DAY', 2000)
 
-# Highest seen location number; the plugin uses 1..50 (spotmark.MAX_LOCATION).
+# Highest seen location number; the plugin uses 1..50 (spotmark.MAX_LOCATION). Headroom: a later
+# plugin with more locations is not refused by a server that is not updated yet.
 MAX_LOCATION = 999
 
 # Sent in every 200: what this server takes beside deposits. Plugin 8.8.0 sends "seen" only then.
@@ -378,11 +379,14 @@ def clean_seen(entry):
 
     names = {}
     for name in materials:
-        if not isinstance(name, str) or name.strip().lower() not in MATERIALS:
+        key = name.strip().lower() if isinstance(name, str) else None
+        if key not in MATERIALS:
             return None, 'materials: not a surface material'
-        if name.strip().lower() in names:
+
+        if key in names:
             return None, 'materials: a material twice'
-        names[name.strip().lower()] = name.strip()
+
+        names[key] = name.strip()
 
     try:
         saved_at = _time(entry.get('saved_at'))
@@ -432,21 +436,22 @@ def store_seen(session, commander, fields, now):
 
     for key, name in wanted.items():
         row = stored.get(key)
+        if row is not None and row.deleted_time is None:
+            row.saved_time = fields['saved_at']
+            continue
+
         if row is None:
             material = deposits_util.get_or_add(session, deposits_orm.Material, name)
             row = Seen(system=system, body=body, location=fields['location'], material=material,
                        commander=commander, uploaded_time=now, saved_time=fields['saved_at'])
             session.add(row)
             added += 1
-        elif row.deleted_time is None:
-            row.saved_time = fields['saved_at']
-            continue
         else:
-            row.deleted_time = None
+            row.deleted_time, row.saved_time = None, fields['saved_at']
             changed += 1
 
         rev += 1
-        row.rev, row.saved_time = rev, fields['saved_at']
+        row.rev = rev
 
     for key, row in stored.items():
         if key not in wanted and row.deleted_time is None:
@@ -488,6 +493,7 @@ def seen_changes(session, commander_id, after):
     Seen = deposits_orm.Seen
     top = deposits_util.top_seen_rev(session)
     next_page, full_to = _seen_full.get(commander_id, (None, 0))
+
     if after == 0 or after > top:
         after, full_to = 0, top
     elif after != next_page:
@@ -504,6 +510,7 @@ def seen_changes(session, commander_id, after):
     out = [_seen_entry(row) for row in rows
            if row.system_id not in hidden and (row.deleted_time is None or row.rev > full_to)]
     last = rows[-1].rev if rows else after
+
     if full_to:
         _seen_full[commander_id] = (last, full_to)
 
@@ -866,8 +873,8 @@ def _check_request(data):
         logger.warning('submit: "seen" not a list, ignored')
     seen = seen if isinstance(seen, list) else []
     if len(seen) > MAX_BATCH:
-        logger.warning(f'submit: "seen" over {MAX_BATCH} entries, the first {MAX_BATCH} taken')
-        seen = seen[:MAX_BATCH]
+        raise fastapi.HTTPException(status_code=413,
+                                    detail=f"Over {MAX_BATCH} seen sets in one request")
 
     seen_after = data.get('seen_after')
     if seen_after is not None and not _integer(seen_after, MAX_REV):
@@ -953,7 +960,7 @@ def _seen_today(session, commander, now):
     return session.scalar(statement)
 
 
-def _write_batch(commander_id, deposits, token, counts, now, seen=(), seen_counts=None):
+def _write_batch(commander_id, deposits, token, counts, now, seen, seen_counts):
     """Store a batch (deposits, and seen sets into `seen_counts`) under WRITE_LOCK, adding to
     `counts`; issue an upload token when the access key was sent (`token` None). Returns
     (commander, issued token or None).
@@ -978,7 +985,7 @@ def _write_batch(commander_id, deposits, token, counts, now, seen=(), seen_count
                                f'in 24 h, batch refused')
                 raise fastapi.HTTPException(status_code=429, detail="Daily limit of new deposits")
 
-            added = _store_seen(session, commander, seen, seen_counts, now) if seen else 0
+            added = _store_seen(session, commander, seen, seen_counts, now)
             if added and seen_today + added > SEEN_PER_DAY:
                 session.rollback()
                 logger.warning(f'submit: CMDR {commander.name!r} over {SEEN_PER_DAY} new seen '

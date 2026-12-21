@@ -21,11 +21,13 @@ hands them to teammates in pages after `"seen_after"`, on a counter of their own
   not brought back; `[]` not deleting all; a set with an older `saved_at` overwriting a newer one;
   another commander's set at the same location touched. Checks 5-9.
 - Validation: a bad set stored, or the whole batch refused for it; unknown keys (a `note`) refused;
-  `"seen"` not a list or `"seen_after"` not an integer failing the request instead of being ignored.
-  Checks 10, 11.
+  `"seen"` not a list or `"seen_after"` not an integer failing the request instead of being ignored;
+  more than MAX_BATCH (50) sets taken instead of 413, as for deposits. Checks 10, 11.
 - Download: a teammate does not get the rows, gets deleted rows in a full download, misses them
   after `seen_after`; pages over PAGE (200) not continued (`seen_more`); a blacklisted system's rows
   sent to a commander without `gets_blacklisted`. Checks 13-15.
+- Blacklist removal (admin UI): the system's live seen rows keep their old seen rev, so a plugin
+  past it never gets them; deleted rows sent again. Check 15b.
 - Daily limit: more than SEEN_PER_DAY new rows in 24 h stored instead of 429 for the batch. Check 16.
 
 ## Replaced, and what that hides

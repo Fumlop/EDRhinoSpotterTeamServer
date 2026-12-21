@@ -55,7 +55,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `health()` | GET /health: `{"status": "ok"}`, no key |
 | `robots()` | GET /robots.txt: no crawler on any path (`deposits_util.ROBOTS`, plus `ROBOTS` of `LOCAL`) |
 | `limit_body` | middleware: 411 without Content-Length, 413 over `MAX_BODY`, before the body is read |
-| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`, `seen`, `seen_after`; 401 / 400 / 413. `seen` not a list or `seen_after` not an integer: logged, read as not sent |
+| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`, `seen`, `seen_after`; 401 / 400 / 413. `seen` not a list or `seen_after` not an integer: logged, read as not sent; `seen` over `MAX_BATCH`: 413 |
 | `_over_rate(commander_id)` | True after `RATE_PER_MIN` requests in 60 s |
 | `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
 | `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |
@@ -172,7 +172,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `blacklist()`, `_blacklist_page(name, address, error)`, `_blacklist_row(session, entry)` | GET /blacklist: form and list, with the number of live deposits each entry hides |
 | `blacklist_add(name, address)` | POST /blacklist: name, address or both |
 | `blacklist_remove(id)` | POST /blacklist/{id}/remove: `_send_again` for the systems no other entry hides |
-| `_send_again(session, systems)` | a new `rev` for every deposit there, so plugins past their old one download them |
+| `_send_again(session, systems)` | a new `rev` for every deposit there and a new seen rev for every live seen row there, so plugins past their old one download them; returns (deposits, seen rows) |
 | `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers for the control room |
