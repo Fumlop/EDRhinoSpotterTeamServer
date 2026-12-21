@@ -1380,18 +1380,18 @@ def set_blacklisted(commander_id: int, on: int = fastapi.Form(0)):
     """Whether this commander downloads deposits in blacklisted systems, too. Ticked: those get a
     new rev each, a plugin past the old one would never ask for them. Not ticked any more: their
     plugin keeps what it has."""
-    count = 0
+    count = seen = 0
     with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
         commander = _live_commander(session, commander_id)
         _may_change(commander)
 
         if on and not commander.gets_blacklisted:
-            count = _send_again(session, deposits_util.blacklisted_systems(session))
+            count, seen = _send_again(session, deposits_util.blacklisted_systems(session))
         commander.gets_blacklisted = bool(on)
         session.commit()
 
     _log(f'commander {commander.name!r} blacklisted systems '
-         f'{f"on, {count} deposits" if on else "off"}')
+         f'{f"on, {count} deposits, {seen} seen materials" if on else "off"}')
 
     return _back('/commanders')
 
@@ -1887,8 +1887,9 @@ def delete_all(commander_id: int, confirm: str = fastapi.Form('')):
 
 
 def _send_again(session, systems):
-    """A new rev for every deposit in `systems` (ids), so that plugins past the old one download
-    it. Returns how many. The caller holds WRITE_LOCK and commits."""
+    """A new rev for every deposit in `systems` (ids), and a new seen rev for every live seen row
+    there, so that plugins past the old one download them. Returns (deposits, seen rows). The
+    caller holds WRITE_LOCK and commits."""
     Deposit = deposits_orm.Deposit
 
     # Deleted ones first, as dedupe: the plugin's bookmark follows the last one it gets.
@@ -1898,7 +1899,15 @@ def _send_again(session, systems):
     for rev, deposit in enumerate(rows, deposits_util.next_rev(session)):
         deposit.rev = rev
 
-    return len(rows)
+    # Deleted seen rows stay: a plugin that never got the row needs no deletion of it.
+    Seen = deposits_orm.Seen
+    statement = (sa.select(Seen).where(Seen.system_id.in_(systems), Seen.deleted_time.is_(None))
+                 .order_by(Seen.id))
+    seen = session.scalars(statement).all()
+    for rev, row in enumerate(seen, deposits_util.top_seen_rev(session) + 1):
+        row.rev = rev
+
+    return len(rows), len(seen)
 
 
 def _blacklist_row(session, entry):
@@ -2005,10 +2014,10 @@ def blacklist_remove(entry_id: int):
         session.flush()
         shared = before - deposits_util.blacklisted_systems(session)
 
-        count = _send_again(session, shared)
+        count, seen = _send_again(session, shared)
         session.commit()
 
     _log(f'blacklist: {entry.name!r}, address {entry.address} removed, '
-         f'{count} deposits shared again')
+         f'{count} deposits, {seen} seen materials shared again')
 
     return _back('/blacklist')

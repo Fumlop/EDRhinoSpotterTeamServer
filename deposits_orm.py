@@ -288,6 +288,38 @@ class Deposit(Declarative_Base):
                 f'({self.latitude}, {self.longitude}) {self.material.name}>')
 
 
+class Seen(Declarative_Base):
+    """A material a commander saw at a mining location without a deposit (plugin 8.8.0 "seen"):
+    one row per commander, body, location, material. Stored and downloaded, shown nowhere here."""
+    __tablename__ = 'seen'
+    __table_args__ = (sqlalchemy.UniqueConstraint('commander_id', 'body_id', 'location',
+                                                  'material_id'),)
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    system_id:      Mapped[int | None] = _restrict("system.id")
+    system:         Mapped["System | None"] = relationship("System", foreign_keys=[system_id])
+    body_id:        Mapped[int | None] = _restrict("body.id", index=False)
+    body:           Mapped["Body | None"] = relationship("Body", foreign_keys=[body_id])
+
+    # 1..MAX_LOCATION (deposits_server).
+    location:       Mapped[int] = mapped_column(Integer, nullable=False)
+    material_id:    Mapped[int | None] = _restrict("material.id", index=False)
+    material:       Mapped["Material | None"] = relationship("Material", foreign_keys=[material_id])
+    commander_id:   Mapped[int | None] = _restrict("commander.id", index=False)
+    commander:      Mapped["Commander | None"] = relationship("Commander",
+                                                              foreign_keys=[commander_id])
+
+    # The plugin's saved_at of the set this row came with; naive UTC.
+    saved_time:     Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    uploaded_time:  Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+
+    # Set when a later set of the commander drops the material; the row stays for the download.
+    deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Own counter, not deposit.rev: plugins before 8.8.0 read deposit revs only (seen_rev).
+    rev:            Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+
+
 class Blacklist(Declarative_Base):
     """A system whose deposits only commanders with `gets_blacklisted` download
     (deposits_util.blacklisted_systems): by name, by journal SystemAddress, or
@@ -329,7 +361,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.2.0'
+DB_VERSION = '2.5.0'
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
@@ -428,6 +460,9 @@ def pending_upgrade():
 
     todo += [f'create {model.__tablename__}' for model, _ in LOOKUPS
              if model.__tablename__ not in tables]
+
+    if Seen.__tablename__ not in tables:
+        todo.append(f'create {Seen.__tablename__}')
 
     if 'address' not in {column['name'] for column in inspector.get_columns('system')}:
         todo.append('rebuild system with address')

@@ -1,6 +1,6 @@
 # Migration guide
 
-How to bring a running team server to the newest release (2.4.2) without
+How to bring a running team server to the newest release (2.5.0) without
 losing deposits, commanders or keys. Pick the section for the version you run
 now; each one is complete on its own.
 
@@ -33,6 +33,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 
 | Release | Database change | Done by |
 |---|---|---|
+| 2.5.0 | table `seen` (seen materials of plugin 8.8.0); `db_version` = `2.5.0` | `upgrade` |
 | 2.4.2 | none | - |
 | 2.4.1 | none | - |
 | 2.4.0 | none | - |
