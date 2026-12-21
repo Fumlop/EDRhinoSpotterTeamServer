@@ -226,6 +226,7 @@ def store():
     bad = [seen_set(0, ['Gold'], '2026-12-21T17:00:00Z'),
            seen_set(1000, ['Gold'], '2026-12-21T17:00:00Z'),
            seen_set(3, ['Painite'], '2026-12-21T17:00:00Z'),
+           seen_set(3, ['Bromellite'], '2026-12-21T17:00:00Z'),
            seen_set(3, ['Gold', 'gold'], '2026-12-21T17:00:00Z'),
            seen_set(3, 'Gold', '2026-12-21T17:00:00Z'),
            seen_set(3, ['Gold'], '2013-01-01T00:00:00Z'),
@@ -237,11 +238,12 @@ def store():
     alone = [post('Cleo', seen=[one]) for one in bad]
     stored_bad = query('SELECT count(*) FROM seen')[0][0] - n
     status, answer = post('Cleo', seen=bad + [good])
-    check('10 each of 9 bad sets alone: 200, skipped 1, nothing stored; in one batch with a good '
-          'one (unknown keys note, colour): skipped 9, the good one stored',
+    check('10 each of 10 bad sets alone (Bromellite one since 2.5.1): 200, skipped 1, nothing '
+          'stored; in one batch with a good '
+          'one (unknown keys note, colour): skipped 10, the good one stored',
           all(code == 200 and got.get('seen_counts', {}).get('skipped') == 1 for code, got in alone)
           and stored_bad == 0 and status == 200
-          and answer.get('seen_counts') == {'new': 1, 'changed': 0, 'same': 0, 'skipped': 9}
+          and answer.get('seen_counts') == {'new': 1, 'changed': 0, 'same': 0, 'skipped': 10}
           and query('SELECT count(*) FROM seen')[0][0] == n + 1,
           f'{[got.get("seen_counts", got) for _, got in alone]} '
           f'{stored_bad} stored, {answer.get("seen_counts")}')

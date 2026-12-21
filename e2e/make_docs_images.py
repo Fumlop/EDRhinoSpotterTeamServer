@@ -29,7 +29,7 @@ COMMANDERS = [("CMDR Kessa Voight", ""), ("CMDR Brann Okafor", ""), ("CMDR Lio M
               ("CMDR Tamsin Rook", ""), ("CMDR Wren Halvard", "14")]       # (name, trial days)
 DEPOSITS = [   # (commander index, system, body, material, latitude, longitude)
     (0, "Examplis", "Examplis AB 1 a", "Monazite", 12.10, 40.20), (0, "Examplis", "Examplis AB 1 a", "Platinum", 12.50, 41.00),
-    (1, "Examplis", "Examplis AB 2", "Bromellite", -8.20, 110.40), (4, "Examplis", "Examplis AB 1 a", "Alexandrite", 13.90, 42.70),
+    (1, "Examplis", "Examplis AB 2", "Platinum", -8.20, 110.40), (4, "Examplis", "Examplis AB 1 a", "Alexandrite", 13.90, 42.70),
     (1, "Testoria Sector AB-C d1-2", "Testoria Sector AB-C d1-2 3 a", "Grandidierite", 33.30, -70.10),
     (2, "Testoria Sector AB-C d1-2", "Testoria Sector AB-C d1-2 3 a", "Diamond", 34.00, -71.20),
     (2, "Korvane", "Korvane B 2", "Iridium", -2.40, 5.50), (0, "Korvane", "Korvane B 2", "Osmium", -2.90, 6.10),

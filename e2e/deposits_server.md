@@ -208,7 +208,7 @@ Not testable on Windows: owner-only modes (600 / 700) of the db, `.env` and back
     control/bidi strings, lists, dicts, bad dates), sometimes a junk `after`;
     100 junk bodies (invalid JSON, wrong shapes, random bytes). No 500, the
     server answers `/health`, no new ERROR line in its log.
-21. Plausibility (8.0.0): Painite (not a surface material), a 2010 date, a
+21. Plausibility (8.0.0): Painite and, from 2.5.1, Bromellite (not a surface material), a 2010 date, a
     2030 depleted date: skipped with the reason. Times without offset are UTC:
     +20 h kept, +30 h skipped; +30 h local written with +14:00 (+16 h UTC) kept. A backup lies
     in `backups/` (server start: `backup.md`); `cli backup` x15 keeps the newest 14, each a readable db.
