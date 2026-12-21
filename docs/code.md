@@ -178,9 +178,10 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_release_line()` | banner text of the release check |
 | `_medal(rigs)`, `_rigs(rigs)`, `_best_rigs(session)` | medal as in the plugin (`rs_core/medal`): 4 rigs bronze, 5 silver, 6 or more gold; a location or system has that of its best spot not depleted, whatever the filter |
 | `_options(chosen, choices)` | options of a drop-down |
-| `_find_statement(q, commander, state, since, medal)` | the search query of /deposits; `since`: upload day, for `depleted` the day of the mark, for `deleted` that of the delete |
-| `_system_block(name, deposits, back, open_all, best, hidden)` | one folded system on /deposits; BLACKLISTED when in `hidden` |
-| `_deposit_row(d, back, place)` | one table row on /deposits |
+| `_find_statement(q, commander, state, since, medal, limit)` | the search query of /deposits, at most `limit` (NEWEST 20 without a filter, LIST_MAX 2,000 with one); `since`: upload day, for `depleted` the day of the mark, for `deleted` that of the delete |
+| `_system_block(name, deposits, back, open_all, best, hidden, amount)` | one folded system on /deposits; BLACKLISTED when in `hidden`; column Amount when `amount` (a filter) |
+| `_spot_columns(amount)` | colgroup of SPOT_WIDTHS, the Amount width only with `amount` |
+| `_deposit_row(d, back, place, amount)` | one table row on /deposits |
 | `_trial_until(trial)` | form value -> `trial_until` |
 | `_live_commander(session, id)` | commander not deleted, else 404 |
 | `_page(title, body, here)` | whole HTML page with side bar |

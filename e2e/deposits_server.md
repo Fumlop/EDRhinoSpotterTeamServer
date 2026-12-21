@@ -338,4 +338,6 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     compared with the upload for depleted ones; the filter lost after a delete; *Delete all* (every
     deposit of a commander) beside a list that shows only some; a medal for 3 rigs, none for 7; a system or
     location with the medal of a depleted or deleted spot, or of another location; colours not the plugin's;
-    spots up to 120 m apart stored twice, farther ones, other materials or bodies joined.
+    spots up to 120 m apart stored twice, farther ones, other materials or bodies joined. Without a
+    filter more than the 20 newest uploads, older ones among them, or a column Amount; with a search
+    fewer than all, no Amount, or a deposit without an amount shown with another's (2.4.1).

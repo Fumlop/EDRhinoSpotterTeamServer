@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.1
+
+No database change. No change in the plugin.
+
+- *Deposits* without a filter: the 20 newest uploads, grouped by system as before (was up to 2,000). Any filter or search: every match, up to 2,000.
+- *Deposits* with a filter: new column *Amount*, the level the spotter marked (Low, Medium, High, Depleted); empty when none was sent. Body and *Spotted by* are 32 px narrower each to make room; longer names wrap.
+- E2E: `deposits_server_e2e.py` 270/272; the 2 misses are check 14, EDMC was open and wrote its live files.
+
 ## 2.4.0
 
 No database change. No change in the plugin.
