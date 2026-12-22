@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.2
+
+No database change.
+
+- Seen materials: the first commander to upload a set for a body and location owns it. A set of another commander there is skipped (`seen_counts` `skipped`, log "location seen by <name>") until the owner empties it with `[]`; then the next uploader owns it. A wrong set is reported to the admin by hand.
+- Download: a seen row of the asking commander carries `"mine": true`. A change at a location gives every live row there a new seen rev, so a teammate's next download carries the whole set.
+- `"features"` adds `"seen_owner"`: plugin 8.7.3 syncs seen materials only with it (2.5.0 and 2.5.1 get none).
+- The plugin side is RhinoSpotter 8.7.3 (2.5.0 and 2.5.1 named it 8.8.0).
+- Tests: seen_server_e2e 4 (features), 7 (whole set in the download), 9a, 9, 9b (owner), 13 (`mine`); 19/19. deposits_server_e2e 272/272 (18: the panel line may end in the seen count, download pages counted without the seen ones).
+
 ## 2.5.1
 
 - Bromellite is no surface material any more (as plugin 8.7.3): a deposit or seen set with it is skipped with "not a surface material"; out of the worth table. No database change; none was ever stored (Lightsail 2026-12-21: 0 deposits, 0 seen).

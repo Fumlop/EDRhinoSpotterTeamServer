@@ -187,8 +187,10 @@ SEEN_PER_DAY = deposits_config.get('SEEN_PER_DAY', 2000)
 # plugin with more locations is not refused by a server that is not updated yet.
 MAX_LOCATION = 999
 
-# Sent in every 200: what this server takes beside deposits. Plugin 8.8.0 sends "seen" only then.
-FEATURES = ['seen']
+# Sent in every 200: what this server takes beside deposits. Plugin 8.7.3 sends "seen" only then.
+# "seen_owner" (2.5.2): first uploader owns a location, "mine" on own rows, a change resends the
+# location's live rows. Plugin 8.7.3 syncs seen materials only with it.
+FEATURES = ['seen', 'seen_owner']
 
 # Fresh: marked_at missing or within 48 h; older bookmarks (first sync) are not limited.
 FRESH_HOURS = deposits_config.get('FRESH_HOURS', 48)
@@ -410,8 +412,9 @@ def clean_seen(entry):
 def store_seen(session, commander, fields, now):
     """This commander's set at one location replaces their stored one: a material new to it is
     added, one dropped gets deleted_time, one back loses it; each change takes the next seen rev.
-    A set older than the stored one (saved_at) is ignored. Returns (new rows, 'new' | 'changed'
-    | 'same')."""
+    A set older than the stored one (saved_at) is ignored. A location with live rows of another
+    commander is theirs (2.5.2): the set is skipped. Returns (new rows, 'new' | 'changed' | 'same'
+    | 'skipped', owner name or None)."""
     Seen = deposits_orm.Seen
     system = deposits_util.get_system(session, fields['system'], fields['system_address'])
     body = deposits_util.get_body(session, system, fields['body'], fields['body_id'])
@@ -422,6 +425,17 @@ def store_seen(session, commander, fields, now):
     if fields['body_id'] is not None and body.journal_id is None:
         body.journal_id = fields['body_id']
 
+    # system_id first: ix_seen_system_id; no index leads on body_id.
+    statement = (sqlalchemy.select(Seen).where(Seen.system_id == system.id,
+                                               Seen.body_id == body.id,
+                                               Seen.location == fields['location'],
+                                               Seen.commander_id != commander.id,
+                                               Seen.deleted_time.is_(None)).limit(1))
+    owner = session.scalars(statement).first()
+
+    if owner is not None:
+        return 0, 'skipped', _name_of(owner.commander)
+
     statement = sqlalchemy.select(Seen).where(Seen.commander_id == commander.id,
                                               Seen.body_id == body.id,
                                               Seen.location == fields['location'])
@@ -429,10 +443,10 @@ def store_seen(session, commander, fields, now):
     latest = max((row.saved_time for row in stored.values()), default=None)
 
     if latest is not None and fields['saved_at'] < latest:
-        return 0, 'same'
+        return 0, 'same', None
 
     wanted = {name.lower(): name for name in fields['materials']}
-    rev = deposits_util.top_seen_rev(session)
+    rev = start = deposits_util.top_seen_rev(session)
     added = changed = 0
 
     for key, name in wanted.items():
@@ -460,16 +474,30 @@ def store_seen(session, commander, fields, now):
             row.rev, row.deleted_time, row.saved_time = rev, now, fields['saved_at']
             changed += 1
 
+    if added or changed:
+        _resend_unchanged(stored.values(), start, rev)
+
     session.flush()
 
     if not stored:
-        return added, 'new' if added else 'same'
+        return added, 'new' if added else 'same', None
 
-    return added, 'changed' if added or changed else 'same'
+    return added, 'changed' if added or changed else 'same', None
 
 
-def _seen_entry(row):
-    """One seen row as the download sends it; "deleted": true only on a deleted one."""
+def _resend_unchanged(rows, start, rev):
+    """A new seen rev, after `rev`, for each live row of `rows` still at or below `start` (the top
+    seen rev before the change): a download then carries the location's whole set, which plugin
+    8.7.3 puts in place of its row (2.5.2)."""
+    for row in rows:
+        if row.deleted_time is None and row.rev <= start:
+            rev += 1
+            row.rev = rev
+
+
+def _seen_entry(row, commander_id):
+    """One seen row as the download sends it; "deleted": true only on a deleted one, "mine": true
+    only on a row of `commander_id` (2.5.2)."""
     entry = {'id': row.id, 'system': _name_of(row.system), 'system_address': row.system.address,
              'body': _name_of(row.body), 'body_id': row.body.journal_id, 'location': row.location,
              'material': _name_of(row.material), 'seen_by': _name_of(row.commander),
@@ -477,6 +505,9 @@ def _seen_entry(row):
 
     if row.deleted_time is not None:
         entry['deleted'] = True
+
+    if row.commander_id == commander_id:
+        entry['mine'] = True
 
     return entry
 
@@ -508,7 +539,7 @@ def seen_changes(session, commander_id, after):
 
     commander = session.get(deposits_orm.Commander, commander_id)
     hidden = set() if commander.gets_blacklisted else deposits_util.blacklisted_systems(session)
-    out = [_seen_entry(row) for row in rows
+    out = [_seen_entry(row, commander_id) for row in rows
            if row.system_id not in hidden and (row.deleted_time is None or row.rev > full_to)]
     last = rows[-1].rev if rows else after
 
@@ -843,7 +874,7 @@ def health():
 def _check_request(data):
     """The request's (access_key, deposits, after, with_deleted, seen, seen_after); the key without
     whitespace around it (pasted along). Raises HTTPException 401, 400 or 413. `seen` and
-    `seen_after` (plugin 8.8.0) never fail a request: not a list / not an integer is logged and
+    `seen_after` (plugin 8.7.3) never fail a request: not a list / not an integer is logged and
     read as not sent."""
     access_key = data.get('access_key')
     if isinstance(access_key, str):
@@ -940,11 +971,14 @@ def _store_seen(session, commander, seen, counts, now):
             logger.warning(f'submit: CMDR {commander.name!r}, seen {index} skipped: {reason}')
             continue
 
-        rows, result = store_seen(session, commander, fields, now)
+        rows, result, owner = store_seen(session, commander, fields, now)
         counts[result] += 1
         added += rows
 
-        if result != 'same':
+        if owner is not None:
+            logger.info(f'submit: seen skipped {fields["body"]!r} loc {fields["location"]}, '
+                        f'CMDR {commander.name!r}: location seen by {owner!r}')
+        elif result != 'same':
             logger.info(f'submit: seen {result} {fields["body"]!r} loc {fields["location"]}, '
                         f'{len(fields["materials"])} materials, CMDR {commander.name!r}')
 
@@ -1065,7 +1099,7 @@ def submit(data: dict):
                 logger.info(f'submit: CMDR {commander.name} downloads {len(page)} '
                             f'after rev {after}')
 
-        # Seen rows on their own counter: "seen_rev" tells 8.8.0 there is something to fetch.
+        # Seen rows on their own counter: "seen_rev" tells 8.7.3 there is something to fetch.
         if seen_after is None:
             answer['seen_rev'] = deposits_util.top_seen_rev(session)
         else:

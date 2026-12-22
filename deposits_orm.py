@@ -289,8 +289,9 @@ class Deposit(Declarative_Base):
 
 
 class Seen(Declarative_Base):
-    """A material a commander saw at a mining location without a deposit (plugin 8.8.0 "seen"):
-    one row per commander, body, location, material. Stored and downloaded, shown nowhere here."""
+    """A material a commander saw at a mining location without a deposit (plugin 8.7.3 "seen"):
+    one row per commander, body, location, material. Stored and downloaded, shown nowhere here.
+    Live rows at a body + location belong to one commander (store_seen, 2.5.2)."""
     __tablename__ = 'seen'
     __table_args__ = (sqlalchemy.UniqueConstraint('commander_id', 'body_id', 'location',
                                                   'material_id'),)
@@ -316,7 +317,7 @@ class Seen(Declarative_Base):
     # Set when a later set of the commander drops the material; the row stays for the download.
     deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
-    # Own counter, not deposit.rev: plugins before 8.8.0 read deposit revs only (seen_rev).
+    # Own counter, not deposit.rev: plugins before 8.7.3 read deposit revs only (seen_rev).
     rev:            Mapped[int] = mapped_column(Integer, nullable=False, index=True)
 
 
