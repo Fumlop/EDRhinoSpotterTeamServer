@@ -286,6 +286,17 @@ def store():
           taken == [centre(4)] and answer.get('map_counts', {}).get('centres_skipped') == 0
           and stored('Ada')[1] == [], f'{taken} {answer.get("map_counts")}')
 
+    with sqlite3.connect(DB) as conn:
+        conn.execute("UPDATE commander SET deleted_time = '2026-12-22 10:00:00' WHERE name = 'Bob'")
+    status, answer = post('Ada', maps=[map_set(points(20), '2026-12-22T10:52:00Z', [centre(4)])])
+    taken = stored('Ada')[1]
+    with sqlite3.connect(DB) as conn:
+        conn.execute("UPDATE commander SET deleted_time = NULL WHERE name = 'Bob'")
+    post('Ada', maps=[map_set(points(20), '2026-12-22T10:54:00Z')])
+    check("11c Bob deleted (still active): his centre at loc 4 blocks nobody; Ada drops it again",
+          taken == [centre(4)] and answer.get('map_counts', {}).get('centres_skipped') == 0
+          and stored('Ada')[1] == [], f'{taken} {answer.get("map_counts")}')
+
     n = query('SELECT count(*) FROM map_set')[0][0]
     bad = [map_set(points(MAX_POINTS + 1), '2026-12-22T11:00:00Z'),
            map_set([[91.0, 0.0]], '2026-12-22T11:00:00Z'),

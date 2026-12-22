@@ -24,7 +24,7 @@ table `map_set`, replaced by each upload; downloads after `"maps_after"` on a co
 - Centre owner: a second commander's centre at a location with a live centre of another stored;
   their points refused along with it; `centres_skipped` not counted; a centre at another location
   of theirs dropped too; a disabled or deleted commander's centre still blocking the location.
-  Checks 9, 11b.
+  Checks 9, 11b (disabled), 11c (deleted, still active).
 - Delete: `[]` not marking the set deleted with a new rev; the freed location not taken by the
   next sender; a re-upload after `[]` given a new `first_rev` (paint order would change). Checks
   10, 11.
@@ -52,4 +52,4 @@ table `map_set`, replaced by each upload; downloads after `"maps_after"` on a co
 - The plugin side (merge, compaction, display): its own E2E.
 - The admin pages: map sets are shown nowhere.
 - A commander deleted by the admin: their sets stay and are downloaded, as their seen rows and
-  deposits; their centres stop blocking (check 11b with a disabled one).
+  deposits; their centres stop blocking (checks 11b disabled, 11c deleted).
