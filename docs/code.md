@@ -62,9 +62,9 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_store_entries(...)` | `clean_entry` + `store` for each entry; returns the number of fresh new ones |
 | `_store_seen(...)`, `_seen_today(...)` | `clean_seen` + `store_seen` for each seen set; new seen rows of this commander in 24 h (`SEEN_PER_DAY`, 429) |
 | `clean_seen(entry)` | one posted seen set -> fields dict, or None + reason; unknown keys (a note) ignored |
-| `store_seen(session, commander, fields, now)` | the commander's set at one body and location replaces the stored one: added rows, dropped ones `deleted_time`, each change the next seen rev; an older `saved_at` ignored |
+| `store_seen(session, commander, fields, now)` | the commander's set at one body and location replaces the stored one: added rows, dropped ones `deleted_time`, each change the next seen rev; an older `saved_at` ignored; live rows of another commander there: skipped, that commander owns the location; a change gives the unchanged live rows a new seen rev too (`_resend_unchanged`) (2.5.2) |
 | `seen_changes(session, commander_id, after)`, `_seen_full` | seen download page after `seen_after`, as `changes` and `_full`; deleted rows always with `"deleted": true` except in a full download |
-| `_seen_entry(row)` | one seen row as the download sends it |
+| `_seen_entry(row, commander_id)` | one seen row as the download sends it; `"mine": true` on the asker's own rows (2.5.2) |
 | `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on); rigs over `MAX_RIGS` stored as `MAX_RIGS` |
 | `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
 | `lift_old_marks(now)`, `_returns()` | at start and every hour: Depleted marks of `RETURN_DAYS` (40 d, as the plugin's `yields.RETURN_DAYS`) or more taken off, each with a new `rev`; takes `WRITE_LOCK` |

@@ -1162,6 +1162,11 @@ def set_bookmark(bookmark_id, **fields):
     conn.close()
 
 
+def without_seen(status):
+    """The panel line without the seen part of plugin 8.7.3 (Alice's seen materials come down)."""
+    return re.sub(r", \d+ team seen locations received$", "", status)
+
+
 def server_log():
     return log_text("server.log")
 
@@ -1730,12 +1735,13 @@ def main():
     # Rows in materials the plugin refuses (share.check); none since the server checks materials too.
     server_rows = [r for r in all_rows if r["material"] in spotmark.MATERIALS]
     erin = rs_api.bookmarks()
-    pages = server_log()[mark:].count("CMDR Erin downloads")
+    pages = len(re.findall(r"CMDR Erin downloads \d+ after rev", server_log()[mark:]))   # not seen
     erin_log = open(os.path.join(OUT, "upload.log"), encoding="utf-8").read()
     refused = sum(int(n) for n in re.findall(r"team download: (\d+) deposits skipped", erin_log))
     check("18 Erin's first round: her 1 bookmark up, every surface deposit down, in pages of 200",
           len(erin) == len(server_rows) and pages == -(-len(all_rows) // 200)
-          and status == f"1 bookmarks uploaded, {len(server_rows) - 1} team bookmarks received",
+          and without_seen(status)
+          == f"1 bookmarks uploaded, {len(server_rows) - 1} team bookmarks received",
           f"{len(erin)} local, {len(server_rows)} of {len(all_rows)} on the server, {pages} pages, {status}")
     check("18 server holds only surface materials, the plugin refused none",
           len(server_rows) == len(all_rows) and refused == 0, f"{refused} refused, {len(all_rows) - len(server_rows)} non-surface on the server")
@@ -1811,7 +1817,8 @@ def main():
     frank = rs_api.bookmarks()
     surface = sum(1 for r in rows(db) if r["material"] in spotmark.MATERIALS)
     check("18 Frank without bookmarks: one empty POST asks, then every surface deposit down",
-          len(frank) == surface and status == f"{surface} team bookmarks received", f"{len(frank)} of {surface}, {status!r}")
+          len(frank) == surface and without_seen(status) == f"{surface} team bookmarks received",
+          f"{len(frank)} of {surface}, {status!r}")
     database.PATH, upload.UPLOAD_DATA_FILEPATH = alice_db, alice_data
     check("18 download answer gzip-compressed", r.headers.get("Content-Encoding") == "gzip",
           str(r.headers.get("Content-Encoding")))

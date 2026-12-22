@@ -182,9 +182,11 @@ def store():
     rev_before = post('Ada')[1].get('rev')
 
     status, answer = post('Ada', deposits=[deposit(BODY, 11.0)])
-    check('4 a request without "seen" (plugin before 8.8.0): as before, plus features ["seen"], '
-          'seen_rev 0', status == 200 and answer.get('new') == 1 and 'seen_counts' not in answer
-          and answer.get('features') == ['seen'] and answer.get('seen_rev') == 0, str(answer))
+    check('4 a request without "seen" (plugin before 8.7.3): as before, plus features '
+          '["seen", "seen_owner"], seen_rev 0',
+          status == 200 and answer.get('new') == 1 and 'seen_counts' not in answer
+          and answer.get('features') == ['seen', 'seen_owner'] and answer.get('seen_rev') == 0,
+          str(answer))
     rev_deposits = answer.get('rev')
 
     first = seen_set(22, ['Platinum', 'Osmium'], '2026-12-21T16:40:00Z')
@@ -202,10 +204,15 @@ def store():
 
     post('Ada', seen=[seen_set(22, ['Platinum', 'Gold'], '2026-12-21T16:45:00Z')])
     after = stored('Ada', 22)
-    check('7 Osmium dropped, Gold added: Osmium deleted with a new rev, Gold new, Platinum kept',
+    changes, _, _ = download('Bob', 2)
+    sent = {(e['material'], bool(e.get('deleted'))) for e in changes if e['location'] == 22}
+    check('7 Osmium dropped, Gold added: Osmium deleted with a new rev, Gold new, Platinum live '
+          'with a new rev (2.5.2: the download after rev 2 carries the whole set)',
           after.get('Osmium', (0, False))[1] and after['Osmium'][0] > 2
           and after.get('Gold', (0, True)) == (after['Gold'][0], False) and after['Gold'][0] > 2
-          and after.get('Platinum') == rows['Platinum'], str(after))
+          and after.get('Platinum', (0, True))[1] is False and after['Platinum'][0] > 2
+          and sent == {('Osmium', True), ('Gold', False), ('Platinum', False)},
+          f'{after} download {sorted(sent)}')
 
     post('Ada', seen=[seen_set(22, ['Osmium', 'Platinum', 'Gold'], '2026-12-21T16:50:00Z')])
     back = stored('Ada', 22)
@@ -215,12 +222,26 @@ def store():
           and stored('Ada', 22) == back and 'Silver' not in stored('Ada', 22),
           f'{back} -> {stored("Ada", 22)}')
 
-    post('Bob', seen=[seen_set(22, ['Ruby'], '2026-12-21T17:00:00Z')])
+    status, answer = post('Bob', seen=[seen_set(22, ['Ruby'], '2026-12-21T17:00:00Z')])
+    check("9a Bob's set at Ada's location 22 (2.5.2: first uploader owns it): skipped, nothing "
+          "stored, Ada's rows untouched",
+          status == 200 and answer.get('seen_counts', {}).get('skipped') == 1
+          and stored('Bob', 22) == {} and stored('Ada', 22) == back,
+          f'{answer.get("seen_counts")} {stored("Bob", 22)}')
+
     post('Ada', seen=[seen_set(22, [], '2026-12-21T17:05:00Z')])
-    check("9 [] deletes Ada's three; Bob's Ruby at the same location untouched",
+    status, answer = post('Bob', seen=[seen_set(22, ['Ruby'], '2026-12-21T17:06:00Z')])
+    check("9 [] deletes Ada's three; location 22 free again: Bob's Ruby stored, Bob owns it",
           all(gone for _, gone in stored('Ada', 22).values()) and len(stored('Ada', 22)) == 3
+          and answer.get('seen_counts', {}).get('new') == 1
           and stored('Bob', 22) == {'Ruby': (stored('Bob', 22)['Ruby'][0], False)},
           f'{stored("Ada", 22)} {stored("Bob", 22)}')
+
+    status, answer = post('Ada', seen=[seen_set(22, ['Gold'], '2026-12-21T17:10:00Z')])
+    check("9b Ada's newer set at 22 now: skipped, Bob's Ruby only live row",
+          answer.get('seen_counts', {}).get('skipped') == 1
+          and not any(not gone for _, gone in stored('Ada', 22).values()),
+          f'{answer.get("seen_counts")} {stored("Ada", 22)}')
 
     n = query('SELECT count(*) FROM seen')[0][0]
     bad = [seen_set(0, ['Gold'], '2026-12-21T17:00:00Z'),
@@ -256,7 +277,7 @@ def store():
           '(MAX_BATCH 50): 413', codes == [200] * 8 and over == 413, f'{codes} {over}')
 
     status, answer = post('Ada')
-    check('12 deposit rev not moved by seen rows (plugins before 8.8.0 poll nothing)',
+    check('12 deposit rev not moved by seen rows (plugins before 8.7.3 poll nothing)',
           answer.get('rev') == rev_deposits and rev_deposits == rev_before + 1, str(answer))
 
 
@@ -264,10 +285,13 @@ def teammates():
     entries, top, pages = download('Bob')
     keyed = {(e['seen_by'], e['location'], e['material']) for e in entries}
     want = {('Bob', 22, 'Ruby'), ('Cleo', 4, 'Gold')}
+    mine = {(e['seen_by'], e['material']) for e in entries if e.get('mine')}
     check('13 full download (seen_after 0): live rows of everyone, deleted ones left out, '
-          'body and address sent', keyed == want and all(not e.get('deleted') for e in entries)
+          'body and address sent; "mine" only on Bob\'s own row (2.5.2)',
+          keyed == want and all(not e.get('deleted') for e in entries)
           and all(e['system_address'] == ADDRESS and e['body'] == BODY and e['body_id'] == 14
-                  for e in entries), f'{sorted(keyed)} in {pages} pages, seen_rev {top}')
+                  for e in entries) and mine == {('Bob', 'Ruby')},
+          f'{sorted(keyed)} in {pages} pages, seen_rev {top}, mine {sorted(mine)}')
 
     post('Ada', seen=[seen_set(30 + i, ['Gold', 'Silver'], '2026-12-21T18:00:00Z')
                       for i in range(4)])
