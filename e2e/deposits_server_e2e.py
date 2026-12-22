@@ -1163,8 +1163,9 @@ def set_bookmark(bookmark_id, **fields):
 
 
 def without_seen(status):
-    """The panel line without the seen part of plugin 8.7.3 (Alice's seen materials come down)."""
-    return re.sub(r", \d+ team seen locations received$", "", status)
+    """The panel line without the seen part of plugin 8.7.3 and the maps part of 9.0.0 (Alice's
+    seen materials and maps come down)."""
+    return re.sub(r"(, \d+ team (seen locations|maps) received)+$", "", status)
 
 
 def server_log():

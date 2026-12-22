@@ -12,6 +12,7 @@ import datetime
 import hashlib
 import html
 import ipaddress
+import json
 import logging
 import math
 import os
@@ -342,7 +343,7 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
         '<path d="M12 2v20M4 7l16 10M20 7L4 17"/></svg>')
 
 NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/deposits', 'Deposits'),
-       ('/statistics', 'Statistics'), ('/blacklist', 'Blacklist'),
+       ('/maps', 'Maps'), ('/statistics', 'Statistics'), ('/blacklist', 'Blacklist'),
        ('/?show=backups#backups', 'Backups'))
 
 
@@ -1970,6 +1971,115 @@ def _blacklist_page(name='', address='', error=''):
 <p class="dim">Only commanders with <a href="/commanders">Blacklist-System</a> ticked get
 deposits in these systems; uploads are kept. Who already downloaded one keeps it.</p>
 <div class="panel">{table}</div>""", '/blacklist')
+
+
+def _map_row(row, back):
+    """One table row of the Maps page; a Delete form unless already deleted."""
+    if row.deleted_time:
+        action = f'deleted {_e(_when(row.deleted_time))}'
+    else:
+        action = (f'<form method="post" action="/maps/{row.id}/delete">'
+                  f'<input type="hidden" name="back" value="{_e(back)}">'
+                  f'<button class="danger">Delete</button></form>')
+
+    points = len(json.loads(row.points))
+    centres = ', '.join(_centre_text(centre) for centre in json.loads(row.centres))
+
+    return (f'<tr{" class=dim" if row.deleted_time else ""}>'
+            f'<td>{_e(_name_of(row.body))}</td><td>{_e(_name_of(row.commander))}</td>'
+            f'<td class="mono">{points}</td><td class="mono">{_e(centres)}</td>'
+            f'<td class="mono">{_e(_when(row.saved_time))}</td>'
+            f'<td class="mono">{_e(_when(row.uploaded_time))}</td><td>{action}</td></tr>')
+
+
+def _centre_text(centre):
+    """'loc 4 (1800 m)', or 'loc 4' without a border."""
+    border = centre.get('border_m')
+
+    return f'loc {centre["location"]}' + (f' ({border:.0f} m)' if border else '')
+
+
+def _name_of(row):
+    return row.name if row is not None else ''
+
+
+def _map_block(name, rows, back, open_all):
+    """A folded system on the Maps page: count of live sets and drive points, their table."""
+    rows.sort(key=lambda r: (_name_of(r.body), _name_of(r.commander)))
+    live = [r for r in rows if r.deleted_time is None]
+    summary = (f'{_plural(len(live), "map")} · '
+               f'{_plural(sum(len(json.loads(r.points)) for r in live), "point")}')
+    if len(rows) > len(live):
+        summary += f' · {len(rows) - len(live)} deleted'
+    header = _heads('Body', 'Shared by', 'Points', 'Centres', 'Saved', 'Uploaded', '')
+    lines = ''.join(_map_row(r, back) for r in rows)
+
+    return (f'<details class="sys"{" open" if open_all else ""}>'
+            f'<summary><b>{_e(name)}</b><span class="mono dim">{summary}</span></summary>'
+            f'<div class="scroll"><table class="spots">{header}{lines}</table></div></details>')
+
+
+def _maps_statement(q, commander):
+    """Map sets whose system or body name holds `q`, shared by `commander` (name part), newest
+    upload first, at most LIST_MAX."""
+    MapSet, Body = deposits_orm.MapSet, deposits_orm.Body
+    statement = (sa.select(MapSet).join(MapSet.body).outerjoin(MapSet.system)
+                 .outerjoin(MapSet.commander).order_by(MapSet.uploaded_time.desc())
+                 .limit(LIST_MAX))
+    if q:
+        like = f'%{q}%'
+        statement = statement.where(sa.or_(Body.name.ilike(like),
+                                           deposits_orm.System.name.ilike(like)))
+    if commander:
+        statement = statement.where(deposits_orm.Commander.name.ilike(f'%{commander}%'))
+
+    return statement
+
+
+@app.get('/maps')
+def maps_page(q: str = '', commander: str = ''):
+    with deposits_orm.SessionFactory() as session:
+        statement = _maps_statement(q, commander)
+        rows = session.scalars(statement).all()
+        systems = {}
+        for row in rows:
+            systems.setdefault(_name_of(row.system) or '(no system)', []).append(row)
+        back = '/maps?' + urllib.parse.urlencode({'q': q, 'commander': commander})
+        blocks = ''.join(_map_block(name, systems[name], back, bool(q or commander))
+                         for name in sorted(systems, key=str.lower))
+
+    blocks = blocks or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
+    capped = ''
+    if len(rows) == LIST_MAX:
+        capped = f'<p class="bad">Only the newest {LIST_MAX} shown: narrow the search.</p>'
+
+    return _page('Maps', f"""
+<form method="get" action="/maps" class="acts">
+<label for="q" class="dim">System or body</label><input id="q" name="q" value="{_e(q)}">
+<label for="by" class="dim">Shared by</label>
+<input id="by" name="commander" value="{_e(commander)}"><button class="primary">Find</button>
+</form>
+<p class="dim">{_plural(len(systems), "system")}, {_plural(len(rows), "map")}: the driven ground
+each commander shares per body (plugin 9.0.0). A deleted map leaves every teammate's next download
+and a resend from that commander does not bring it back. Undo: restore a backup.</p>{capped}
+<div class="panel">{blocks}</div>""", '/maps')
+
+
+@app.post('/maps/{map_id}/delete')
+def delete_map(map_id: int, back: str = fastapi.Form('/maps')):
+    with deposits_util.WRITE_LOCK, deposits_orm.SessionFactory() as session:
+        row = session.get(deposits_orm.MapSet, map_id)
+        if row is None:
+            raise fastapi.HTTPException(404)
+
+        if row.deleted_time is None:
+            row.deleted_time = _now()
+            row.points = row.centres = '[]'
+            row.rev = deposits_util.top_map_rev(session) + 1
+            session.commit()
+            _log(f'map {map_id} deleted')
+
+    return _back(back if back.startswith('/maps') else '/maps')
 
 
 @app.get('/blacklist')

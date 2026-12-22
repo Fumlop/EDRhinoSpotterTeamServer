@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.0.0
+
+No database change.
+
+**Added**
+
+- Admin page **Maps**: every commander's map set by system, filtered by system or body and by who shared it; points, centres (location and border), saved and uploaded time. *Delete* marks the set deleted with a new map rev: teammates' plugins drop it at the next download.
+
+**Changed**
+
+- Only the admin deletes a map set: `points: []` is skipped (`map_counts` `skipped`, log "points not a list of 1 to 4000"); a resend of a set the admin deleted is skipped (log "deleted by the admin") and the set stays deleted, as deposits. Plugin 9.0.0 never sends `[]`; a set deleted by `[]` under 2.6.0 stays deleted the same way.
+
+**Tests**
+
+- `e2e/deposits_server_e2e.py` 272/272 (check 18 reads the panel line without the plugin 9.0.0 maps part). `e2e/map_server_e2e.py` 25/25: `[]` skipped (10, 12); a centre freed by the owner's set without it (11); admin Maps page and Delete (20); a resend of the deleted set skipped, list filtered by commander (21); log (19).
+
 ## 2.6.0
 
 Database change: table `map_set` (the update runs `upgrade` and backs up the db first).

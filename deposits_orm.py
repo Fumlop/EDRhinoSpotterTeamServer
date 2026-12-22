@@ -346,7 +346,7 @@ class MapSet(Declarative_Base):
     # The plugin's saved_at of the set; naive UTC.
     saved_time:     Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
     uploaded_time:  Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
-    # Set by an upload of [] points; the row stays for the download.
+    # Set by the admin's Delete (page Maps); the row stays for the download.
     deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
 
     # Map rev of the first upload, never changed: the order plugins paint sets in (earlier wins).

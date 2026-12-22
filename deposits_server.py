@@ -619,8 +619,8 @@ def _clean_centres(centres):
 
 
 def clean_map_set(entry):
-    """One posted map set -> (fields dict, '') or (None, reason). `points` [] deletes the set.
-    Unknown keys are ignored."""
+    """One posted map set -> (fields dict, '') or (None, reason). `points` [] is refused: only the
+    admin deletes a set. Unknown keys are ignored."""
     if not isinstance(entry, dict):
         return None, 'not an object'
 
@@ -629,8 +629,8 @@ def clean_map_set(entry):
             return None, f'{field} not a name'
 
     points = entry.get('points')
-    if not isinstance(points, list) or len(points) > MAX_POINTS:
-        return None, f'points not a list of at most {MAX_POINTS}'
+    if not isinstance(points, list) or not 0 < len(points) <= MAX_POINTS:
+        return None, f'points not a list of 1 to {MAX_POINTS} (only the admin deletes a set)'
 
     cleaned = [_lat_lon(point) for point in points]
     if None in cleaned:
@@ -644,7 +644,7 @@ def clean_map_set(entry):
     if place is None:
         return None, reason
 
-    return {**place, 'points': cleaned, 'centres': centres if cleaned else []}, ''
+    return {**place, 'points': cleaned, 'centres': centres}, ''
 
 
 def _owned_centres(session, body, commander):
@@ -664,9 +664,10 @@ def _owned_centres(session, body, commander):
 
 
 def store_map_set(session, commander, fields, now):
-    """This commander's set on one body replaces their stored one; `points` [] deletes it. A
-    centre at a location where another commander's live set has one is dropped (first sender owns
-    it). Returns ('new' | 'changed' | 'same', [(location, owner), ...] of the dropped centres)."""
+    """This commander's set on one body replaces their stored one. A centre at a location where
+    another commander's live set has one is dropped (first sender owns it). A set the admin deleted
+    stays deleted: 'skipped'. Returns ('new' | 'changed' | 'same' | 'skipped', [(location, owner),
+    ...] of the dropped centres)."""
     MapSet = deposits_orm.MapSet
     system = deposits_util.get_system(session, fields['system'], fields['system_address'])
     body = deposits_util.get_body(session, system, fields['body'], fields['body_id'])
@@ -688,15 +689,13 @@ def store_map_set(session, commander, fields, now):
                                                 MapSet.body_id == body.id)
     row = session.scalars(statement).first()
 
+    if row is not None and row.deleted_time is not None:
+        return 'skipped', []
+
     if row is not None and fields['saved_at'] < row.saved_time:
         return 'same', dropped
 
-    gone = not fields['points']
-    if row is None and gone:
-        return 'same', dropped
-
-    if row is not None and (row.points, row.centres, row.deleted_time is not None) == (
-            points, centres, gone):
+    if row is not None and (row.points, row.centres) == (points, centres):
         row.saved_time = fields['saved_at']
         return 'same', dropped
 
@@ -708,7 +707,6 @@ def store_map_set(session, commander, fields, now):
 
     result = 'new' if row.id is None else 'changed'
     row.points, row.centres, row.saved_time, row.rev = points, centres, fields['saved_at'], rev
-    row.deleted_time = now if gone else None
     session.flush()
 
     return result, dropped
@@ -1245,7 +1243,10 @@ def _store_maps(session, commander, maps, counts, now):
             logger.info(f'submit: map centre skipped {fields["body"]!r} loc {location}, '
                         f'CMDR {commander.name!r}: centre set by {owner!r}')
 
-        if result != 'same':
+        if result == 'skipped':
+            logger.warning(f'submit: CMDR {commander.name!r}, map set {index} skipped: '
+                           f'{fields["body"]!r} deleted by the admin')
+        elif result != 'same':
             logger.info(f'submit: map {result} {fields["body"]!r}, {len(fields["points"])} '
                         f'points, CMDR {commander.name!r}')
 
