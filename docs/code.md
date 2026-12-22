@@ -44,7 +44,7 @@ answer with `changes` (download).
 
 Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is logged in), `System` (by `address`, name not unique), `Body` (per system, by `journal_id`),
 `Material`, `Density`, `Amount`, `Terrain`, `Role`, `Commander`, `ImportState`,
-`Deposit` (one row per deposit), `Seen` (one row per commander, body, location, material; own `rev` counter), `Blacklist` (systems only for commanders with `gets_blacklisted`), `UploadToken`, `Setting`.
+`Deposit` (one row per deposit), `Seen` (one row per commander, body, location, material; own `rev` counter), `MapSet` (one row per commander and body: drive points, owned centres, `first_rev`; own `rev` counter), `Blacklist` (systems only for commanders with `gets_blacklisted`), `UploadToken`, `Setting`.
 
 
 ## deposits_server
@@ -55,7 +55,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `health()` | GET /health: `{"status": "ok"}`, no key |
 | `robots()` | GET /robots.txt: no crawler on any path (`deposits_util.ROBOTS`, plus `ROBOTS` of `LOCAL`) |
 | `limit_body` | middleware: 411 without Content-Length, 413 over `MAX_BODY`, before the body is read |
-| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`, `seen`, `seen_after`; 401 / 400 / 413. `seen` not a list or `seen_after` not an integer: logged, read as not sent; `seen` over `MAX_BATCH`: 413 |
+| `_check_request(data)` | the request's own fields: `access_key` (whitespace around it trimmed), `deposits`, `after`, `features`, `seen`, `seen_after`, `maps`, `maps_after` (2.6.0); 401 / 400 / 413. `seen` not a list or `seen_after` not an integer: logged, read as not sent; `seen` or `maps` over `MAX_BATCH`: 413; `maps` / `maps_after` malformed: ignored |
 | `_over_rate(commander_id)` | True after `RATE_PER_MIN` requests in 60 s |
 | `_write_batch(...)` | under `WRITE_LOCK`: re-check the commander, store every entry, daily limit (429), issue token, commit or roll back the whole batch |
 | `_new_today(session, commander, now)` | fresh new deposits of this commander in the last 24 h |
@@ -65,6 +65,10 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `store_seen(session, commander, fields, now)` | the commander's set at one body and location replaces the stored one: added rows, dropped ones `deleted_time`, each change the next seen rev; an older `saved_at` ignored; live rows of another commander there: skipped, that commander owns the location; a change gives the unchanged live rows a new seen rev too (`_resend_unchanged`) (2.5.2) |
 | `seen_changes(session, commander_id, after)`, `_seen_full` | seen download page after `seen_after`, as `changes` and `_full`; deleted rows always with `"deleted": true` except in a full download |
 | `_seen_entry(row, commander_id)` | one seen row as the download sends it; `"mine": true` on the asker's own rows (2.5.2) |
+| `clean_map_set(entry)`, `_clean_centres`, `_lat_lon` | one posted map set -> fields dict, or None + reason: points `[lat, lon]` to 6 decimals, at most `MAX_POINTS`; centres unique location 1..`MAX_LOCATION`, `border_m` 0..`MAX_BORDER_M` or null; unknown keys ignored (2.6.0) |
+| `store_map_set(session, commander, fields, now)`, `_owned_centres` | the commander's set on one body replaces the stored one, new map rev, `first_rev` kept; `points: []` deletes; an older `saved_at` ignored; a centre at a location another commander's live set has one: dropped and returned (first sender owns it) (2.6.0) |
+| `_store_maps(...)`, `_map_sets_today(...)` | `clean_map_set` + `store_map_set` for each set, `centres_skipped` counted; new sets of this commander in 24 h (`MAP_SETS_PER_DAY`, 429) |
+| `map_changes(session, commander_id, after)`, `_map_full`, `_map_entry` | map download page after `maps_after`: `MAP_PAGE` sets and `MAP_PAGE_CHARS` characters of points and centres at most, a bigger set alone; deleted sets as for seen; `"mine": true` on the asker's own (2.6.0) |
 | `clean_entry(entry)` | one posted bookmark -> fields dict, or None + reason (that entry is skipped, the batch goes on); rigs over `MAX_RIGS` stored as `MAX_RIGS` |
 | `store(session, commander, fields, now)` | insert or update the one row of this deposit; returns `new` / `changed` / `same` |
 | `lift_old_marks(now)`, `_returns()` | at start and every hour: Depleted marks of `RETURN_DAYS` (40 d, as the plugin's `yields.RETURN_DAYS`) or more taken off, each with a new `rev`; takes `WRITE_LOCK` |
@@ -124,6 +128,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `top_rev(session)` | highest `rev`, 0 for none |
 | `next_rev(session)` | `top_rev` + 1; caller holds `WRITE_LOCK` |
 | `top_seen_rev(session)` | highest `seen.rev`, 0 for none; deposit revs never count it |
+| `top_map_rev(session)` | highest `map_set.rev`, 0 for none (2.6.0) |
 | `_copies()` | the db's copies in `backups/`, oldest first |
 | `backup_age()` | seconds since the newest copy was written; None without one |
 | `backup(keep)` | copy the db into `backups/` with the SQLite backup API; keeps the newest `keep` |
@@ -172,7 +177,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `blacklist()`, `_blacklist_page(name, address, error)`, `_blacklist_row(session, entry)` | GET /blacklist: form and list, with the number of live deposits each entry hides |
 | `blacklist_add(name, address)` | POST /blacklist: name, address or both |
 | `blacklist_remove(id)` | POST /blacklist/{id}/remove: `_send_again` for the systems no other entry hides |
-| `_send_again(session, systems)` | a new `rev` for every deposit there and a new seen rev for every live seen row there, so plugins past their old one download them; returns (deposits, seen rows) |
+| `_send_again(session, systems)` | a new `rev` for every deposit there, a new seen rev for every live seen row and a new map rev for every live map set there, so plugins past their old one download them; returns (deposits, seen rows) |
 | `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers for the control room |

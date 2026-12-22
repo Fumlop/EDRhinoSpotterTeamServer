@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.6.0
+
+Database change: table `map_set` (the update runs `upgrade` and backs up the db first).
+
+- Team maps (plugin 9.0.0): a commander's driven ground on one body comes in `"maps"` beside `"deposits"`: the drive points of all their maps there (`[lat, lon]`, kept to 6 decimals) and the centre + border of each mining location they set one on. One row per commander and body in table `map_set`; a newer upload replaces it, an older `saved_at` is ignored, `points: []` deletes it.
+- A centre at a body + location belongs to the first commander who sent one. Another commander's centre there is dropped from their set (`map_counts` `centres_skipped`, log "centre set by <name>"); their points are stored. The owner's `[]`, or a set without that centre, frees the location; so does disabling or deleting the owner (their points stay downloaded, as their deposits).
+- Each set keeps `first_rev`, the map rev of its first upload, also after `[]`: plugins paint sets in that order so duplicate points drop out of the later set only.
+- Teammates get the sets in pages after `"maps_after"`, on a counter of their own (`map_rev`): at most `MAP_PAGE` (50) sets and `MAP_PAGE_CHARS` (200,000) characters of points and centres a page, a bigger set alone. `"mine": true` on the asker's own sets; deleted sets with `"deleted": true`, left out of a full download. Blacklisted systems as for deposits; a system taken off the blacklist sends its live sets again.
+- Every 200 answer has `"features": ["seen", "seen_owner", "maps"]` and `map_rev`; plugin 9.0.0 sends maps only then. Plugins up to 8.7.3 send no `"maps"` and get the same answers as from 2.5.2 plus those two keys.
+- `"maps"` not a list, or `"maps_after"` not a number: logged and ignored. Over 50 sets in one request: 413. New settings `MAX_POINTS` (4000 a set), `MAP_SETS_PER_DAY` (1000 new sets per commander in 24 h, 429 above), `MAP_PAGE`, `MAP_PAGE_CHARS`.
+- Map sets are not shown on the admin pages.
+- A number past about 1e308 in a posted latitude, longitude or border (as an integer) gave 500 for the whole batch; the entry is now skipped as out of range. Deposits too.
+- Tests: `map_server_e2e.py` (new, premise `map_server.md`) 22/22; `seen_server_e2e.py` 19/19 (2, 4: db_version 2.6.0, features); `deposits_server_e2e.py` 271/272 (2, 3b: db_version 2.6.0; check 14 fails with EDMC open); `update_e2e.py` expects the db_version of the checkout (was 2.2.0 written in, failing since 2.5.0), not rerun.
+
 ## 2.5.2
 
 No database change.

@@ -304,11 +304,14 @@ needed stops the start with a message naming the key.
 |---|---|---|
 | `HOST`, `PORT`, `LIMIT_CONCURRENCY` | 127.0.0.1, 9000, 20 | Upload server, read by `run_server` |
 | `DEPOSITS_DB` | `ed_deposits.db` beside the server | Database path |
-| `MAX_BATCH`, `MAX_BODY` | 50, 262144 | Deposits, seen sets and bytes per request (413 above) |
+| `MAX_BATCH`, `MAX_BODY` | 50, 262144 | Deposits, seen sets, map sets and bytes per request (413 above) |
 | `RATE_PER_MIN` | 120 | Requests per minute per key (429 above) |
 | `NEW_PER_DAY`, `FRESH_HOURS` | 250, 48 | New fresh deposits per commander in 24 h |
 | `SEEN_PER_DAY` | 2000 | New seen materials per commander in 24 h (429 above); one row per material and location |
 | `PAGE` | 200 | Deposits, and seen materials, per download answer |
+| `MAX_POINTS` | 4000 | Drive points in one map set (a commander's maps on one body) |
+| `MAP_SETS_PER_DAY` | 1000 | New map sets per commander in 24 h (429 above) |
+| `MAP_PAGE`, `MAP_PAGE_CHARS` | 50, 200000 | Map sets, and characters of their points and centres, per download answer; a bigger set alone |
 | `TOKEN_DAYS` | 42 | Upload token lifetime, days |
 | `BACKUP_HOURS`, `BACKUPS_KEPT` | 24, 14 | Backup interval, copies kept |
 | `LOG_DAYS`, `LOG_MB` | 14, 10 | Log: days kept (and files kept), MB per file; see [Log](#log) |
@@ -594,7 +597,7 @@ All times are naive UTC. The exact DDL: `sqlite3 ed_deposits.db .schema`.
 
 | | |
 |---|---|
-| `POST /submit` | `{"access_key": "<key or upload token>", "deposits": [...]}` from the plugin. 200: `{"status": "ok", "new", "changed", "same", "skipped", "rev"}` (`rev` not for a commander on trial), plus `upload_token` and `expires` when a new token is due. With `"after": <rev>`: `rev`, `more`, `deposits` (changed after that rev, 200 at most; `"features": ["deleted"]` adds deleted ones). Every 200 has `"features": ["seen", "seen_owner"]` and `seen_rev`. Plugin 8.7.3 also sends `"seen": [{system, body, location, materials, saved_at}]` (`system_address`, `body_id` optional) (answer `seen_counts`; a set at a location with live rows of another commander is `skipped`: the first uploader owns it until they send `[]`) and `"seen_after": <seen rev>` (answer `seen_rev`, `seen_more`, `seen`; `"mine": true` on the asker's own rows; a change at a location sends all its live rows again); either one malformed is ignored. 400: no `deposits` list, or `after` not an integer 0..2^62. 401: key or token missing, unknown, expired or disabled. 413 (over 50 deposits or seen sets), 429: limits above. |
+| `POST /submit` | `{"access_key": "<key or upload token>", "deposits": [...]}` from the plugin. 200: `{"status": "ok", "new", "changed", "same", "skipped", "rev"}` (`rev` not for a commander on trial), plus `upload_token` and `expires` when a new token is due. With `"after": <rev>`: `rev`, `more`, `deposits` (changed after that rev, 200 at most; `"features": ["deleted"]` adds deleted ones). Every 200 has `"features": ["seen", "seen_owner", "maps"]`, `seen_rev` and `map_rev`. Plugin 8.7.3 also sends `"seen": [{system, body, location, materials, saved_at}]` (`system_address`, `body_id` optional) (answer `seen_counts`; a set at a location with live rows of another commander is `skipped`: the first uploader owns it until they send `[]`) and `"seen_after": <seen rev>` (answer `seen_rev`, `seen_more`, `seen`; `"mine": true` on the asker's own rows; a change at a location sends all its live rows again); either one malformed is ignored. Plugin 9.0.0 also sends `"maps": [{system, body, points, centres, saved_at}]` (`points` `[[lat, lon], ...]`, `centres` `[{location, center, border_m}]`; answer `map_counts` with `centres_skipped`: a centre at a location another commander's set has one is dropped, the first sender owns it; `points: []` deletes the set) and `"maps_after": <map rev>` (answer `map_rev`, `maps_more`, `maps` with `commander`, `first_rev`, `"mine"`, `"deleted"`); malformed ones are ignored. 400: no `deposits` list, or `after` not an integer 0..2^62. 401: key or token missing, unknown, expired or disabled. 413 (over 50 deposits, seen sets or map sets), 429: limits above. |
 | `GET /health` | `{"status": "ok"}`, no key needed |
 
 What the plugin sends: [docs/UPLOAD.md](https://github.com/Fumlop/EDRhinoSpotter/blob/main/docs/UPLOAD.md) in the

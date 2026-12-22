@@ -33,6 +33,7 @@ older one. There is no need to stop at 1.3.0 or 1.4.0 on the way.
 
 | Release | Database change | Done by |
 |---|---|---|
+| 2.6.0 | table `map_set` (team maps of plugin 9.0.0); `db_version` = `2.6.0` | `upgrade` |
 | 2.5.2 | none | - |
 | 2.5.1 | none | - |
 | 2.5.0 | table `seen` (seen materials of plugin 8.7.3); `db_version` = `2.5.0` | `upgrade` |

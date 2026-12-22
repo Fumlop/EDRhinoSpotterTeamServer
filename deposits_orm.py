@@ -11,7 +11,7 @@ import os
 
 # SQLAlchemy
 import sqlalchemy
-from sqlalchemy import ForeignKey, DateTime, Boolean, Integer, Float, String
+from sqlalchemy import ForeignKey, DateTime, Boolean, Integer, Float, String, Text
 import sqlalchemy.orm
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -321,6 +321,40 @@ class Seen(Declarative_Base):
     rev:            Mapped[int] = mapped_column(Integer, nullable=False, index=True)
 
 
+class MapSet(Declarative_Base):
+    """A commander's driven ground on one body (plugin 9.0.0 team maps): every drive point of their
+    maps there, and the centre + border of each mining location they set one on. One row per
+    commander and body; a new upload replaces it. A centre at a body + location belongs to the
+    first commander who sent one (store_map_set)."""
+    __tablename__ = 'map_set'
+    __table_args__ = (sqlalchemy.UniqueConstraint('commander_id', 'body_id'),)
+
+    id:             Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    system_id:      Mapped[int | None] = _restrict("system.id")
+    system:         Mapped["System | None"] = relationship("System", foreign_keys=[system_id])
+    body_id:        Mapped[int | None] = _restrict("body.id", index=False)
+    body:           Mapped["Body | None"] = relationship("Body", foreign_keys=[body_id])
+    commander_id:   Mapped[int | None] = _restrict("commander.id", index=False)
+    commander:      Mapped["Commander | None"] = relationship("Commander",
+                                                              foreign_keys=[commander_id])
+
+    # JSON [[lat, lon], ...], 6 decimals; "[]" on a deleted set.
+    points:         Mapped[str] = mapped_column(Text, nullable=False)
+    # JSON [{"location", "center": [lat, lon], "border_m"}, ...]: only those this commander owns.
+    centres:        Mapped[str] = mapped_column(Text, nullable=False)
+
+    # The plugin's saved_at of the set; naive UTC.
+    saved_time:     Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    uploaded_time:  Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    # Set by an upload of [] points; the row stays for the download.
+    deleted_time:   Mapped[datetime.datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Map rev of the first upload, never changed: the order plugins paint sets in (earlier wins).
+    first_rev:      Mapped[int] = mapped_column(Integer, nullable=False)
+    # Own counter (map_rev), not deposit.rev or seen.rev.
+    rev:            Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+
+
 class Blacklist(Declarative_Base):
     """A system whose deposits only commanders with `gets_blacklisted` download
     (deposits_util.blacklisted_systems): by name, by journal SystemAddress, or
@@ -362,7 +396,7 @@ class Setting(Declarative_Base):
 
 # Release that last changed the schema: setting 'db_version', written by create_tables() and
 # upgrade. A db without it is from before 1.5.0.
-DB_VERSION = '2.5.0'
+DB_VERSION = '2.6.0'
 
 # Columns added after the first release of this example: (table, column, SQL type).
 # upgrade() adds them.
@@ -462,8 +496,9 @@ def pending_upgrade():
     todo += [f'create {model.__tablename__}' for model, _ in LOOKUPS
              if model.__tablename__ not in tables]
 
-    if Seen.__tablename__ not in tables:
-        todo.append(f'create {Seen.__tablename__}')
+    for model in (Seen, MapSet):
+        if model.__tablename__ not in tables:
+            todo.append(f'create {model.__tablename__}')
 
     if 'address' not in {column['name'] for column in inspector.get_columns('system')}:
         todo.append('rebuild system with address')

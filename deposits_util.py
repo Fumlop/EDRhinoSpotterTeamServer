@@ -618,6 +618,13 @@ def top_seen_rev(session):
     return session.scalar(statement) or 0
 
 
+def top_map_rev(session):
+    """max(map_set.rev), 0 for none. Its own counter, as seen.rev."""
+    statement = sa.select(sa.func.max(deposits_orm.MapSet.rev))
+
+    return session.scalar(statement) or 0
+
+
 def next_rev(session):
     """top_rev + 1. Callers hold deposits_server.WRITE_LOCK so two requests cannot share one."""
     return top_rev(session) + 1

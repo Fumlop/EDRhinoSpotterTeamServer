@@ -1907,6 +1907,15 @@ def _send_again(session, systems):
     for rev, row in enumerate(seen, deposits_util.top_seen_rev(session) + 1):
         row.rev = rev
 
+    # Live map sets too (2.6.0), on their own counter; not counted in the return.
+    MapSet = deposits_orm.MapSet
+    statement = (sa.select(MapSet)
+                 .where(MapSet.system_id.in_(systems), MapSet.deleted_time.is_(None))
+                 .order_by(MapSet.id))
+    for rev, row in enumerate(session.scalars(statement).all(),
+                              deposits_util.top_map_rev(session) + 1):
+        row.rev = rev
+
     return len(rows), len(seen)
 
 

@@ -5,6 +5,7 @@ storing it in a SQLite database. Run with one uvicorn worker (WRITE_LOCK is per 
 import collections
 import contextlib
 import datetime
+import json
 import logging
 import math
 import os
@@ -190,7 +191,24 @@ MAX_LOCATION = 999
 # Sent in every 200: what this server takes beside deposits. Plugin 8.7.3 sends "seen" only then.
 # "seen_owner" (2.5.2): first uploader owns a location, "mine" on own rows, a change resends the
 # location's live rows. Plugin 8.7.3 syncs seen materials only with it.
-FEATURES = ['seen', 'seen_owner']
+# "maps" (2.6.0): driven ground per commander + body, centres owned by the first sender (plugin
+# 9.0.0 sends "maps" only then).
+FEATURES = ['seen', 'seen_owner', 'maps']
+
+# Drive points in one map set (all maps of a commander on one body); the plugin keeps a point only
+# when its 2 km disc paints new ground: 222 on the largest map of 104 measured (2026-12-22).
+MAX_POINTS = deposits_config.get('MAX_POINTS', 4000)
+
+# Largest border kept, m: a map is 20 x 20 km (plugin rs_core/coverage.REACH_M 10 km each way).
+MAX_BORDER_M = 20000
+
+# New map sets (commander + body) per commander per 24 h; over it the batch gets 429.
+MAP_SETS_PER_DAY = deposits_config.get('MAP_SETS_PER_DAY', 1000)
+
+# Map sets per download page, and the JSON characters of points + centres after which a page ends
+# (at least one set a page): 200,000 are about 8,700 points; the plugin drops an answer over 2 MB.
+MAP_PAGE = deposits_config.get('MAP_PAGE', 50)
+MAP_PAGE_CHARS = deposits_config.get('MAP_PAGE_CHARS', 200_000)
 
 # Fresh: marked_at missing or within 48 h; older bookmarks (first sync) are not limited.
 FRESH_HOURS = deposits_config.get('FRESH_HOURS', 48)
@@ -231,8 +249,12 @@ KEEP = object()
 
 
 def _number(value):
-    """int or finite float, not bool."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """int or finite float, not bool. An int is not passed to math.isfinite: past ~1e308 it raises
+    OverflowError."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+
+    return isinstance(value, int) or math.isfinite(value)
 
 
 def _integer(value, top):
@@ -362,6 +384,27 @@ def clean_entry(entry):
     return fields, ''
 
 
+def _place(entry):
+    """system, body, system_address, body_id and saved_at of a posted seen or map set (names
+    checked by the caller) -> (dict, '') or (None, reason). A bad address or body_id is None."""
+    try:
+        saved_at = _time(entry.get('saved_at'))
+    except (ValueError, OverflowError) as exc:
+        return None, f'bad date: {exc}'
+
+    latest = _utc(datetime.datetime.now(datetime.timezone.utc)) + datetime.timedelta(days=1)
+    if saved_at is None or not EARLIEST <= saved_at <= latest:
+        return None, 'saved_at missing, before 2014-12-16 or over 24 h ahead (UTC)'
+
+    address = entry.get('system_address')
+    body_id = entry.get('body_id')
+
+    return {'system': entry['system'].strip(), 'body': entry['body'].strip(),
+            'system_address': address if _integer(address, MAX_ADDRESS) else None,
+            'body_id': body_id if _integer(body_id, MAX_BODY_ID) else None,
+            'saved_at': saved_at}, ''
+
+
 def clean_seen(entry):
     """One posted seen set -> (fields dict, '') or (None, reason). Unknown keys are ignored
     (a note sent by a later plugin, too)."""
@@ -391,22 +434,11 @@ def clean_seen(entry):
 
         names[key] = name.strip()
 
-    try:
-        saved_at = _time(entry.get('saved_at'))
-    except (ValueError, OverflowError) as exc:
-        return None, f'bad date: {exc}'
+    place, reason = _place(entry)
+    if place is None:
+        return None, reason
 
-    latest = _utc(datetime.datetime.now(datetime.timezone.utc)) + datetime.timedelta(days=1)
-    if saved_at is None or not EARLIEST <= saved_at <= latest:
-        return None, 'saved_at missing, before 2014-12-16 or over 24 h ahead (UTC)'
-
-    address = entry.get('system_address')
-    body_id = entry.get('body_id')
-
-    return {'system': entry['system'].strip(), 'body': entry['body'].strip(),
-            'system_address': address if _integer(address, MAX_ADDRESS) else None,
-            'body_id': body_id if _integer(body_id, MAX_BODY_ID) else None,
-            'location': location, 'materials': sorted(names.values()), 'saved_at': saved_at}, ''
+    return {**place, 'location': location, 'materials': sorted(names.values())}, ''
 
 
 def store_seen(session, commander, fields, now):
@@ -545,6 +577,199 @@ def seen_changes(session, commander_id, after):
 
     if full_to:
         _seen_full[commander_id] = (last, full_to)
+
+    return last, out, last < top
+
+
+def _lat_lon(value):
+    """[lat, lon] rounded to 6 decimals, or None when not two numbers in -90..90, -180..180."""
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+
+    lat, lon = value
+    if not _number(lat) or not _number(lon) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return None
+
+    return [round(float(lat), 6), round(float(lon), 6)]
+
+
+def _clean_centres(centres):
+    """The posted centres -> (list sorted by location, '') or (None, reason)."""
+    if not isinstance(centres, list) or len(centres) > MAX_LOCATION:
+        return None, f'centres not a list of at most {MAX_LOCATION}'
+
+    out = {}
+    for centre in centres:
+        location = centre.get('location') if isinstance(centre, dict) else None
+        if not _integer(location, MAX_LOCATION) or location < 1 or location in out:
+            return None, f'centres: location not a unique integer in 1..{MAX_LOCATION}'
+
+        point = _lat_lon(centre.get('center'))
+        border = centre.get('border_m')
+        if point is None:
+            return None, 'centres: center not [lat, lon]'
+
+        if border is not None and (not _number(border) or not 0 < border <= MAX_BORDER_M):
+            return None, f'centres: border_m not a number in 0..{MAX_BORDER_M}'
+
+        out[location] = {'location': location, 'center': point,
+                         'border_m': None if border is None else round(border)}
+
+    return [out[location] for location in sorted(out)], ''
+
+
+def clean_map_set(entry):
+    """One posted map set -> (fields dict, '') or (None, reason). `points` [] deletes the set.
+    Unknown keys are ignored."""
+    if not isinstance(entry, dict):
+        return None, 'not an object'
+
+    for field in ('system', 'body'):
+        if not _name(entry.get(field)):
+            return None, f'{field} not a name'
+
+    points = entry.get('points')
+    if not isinstance(points, list) or len(points) > MAX_POINTS:
+        return None, f'points not a list of at most {MAX_POINTS}'
+
+    cleaned = [_lat_lon(point) for point in points]
+    if None in cleaned:
+        return None, 'points: not [lat, lon]'
+
+    centres, reason = _clean_centres(entry.get('centres', []))
+    if centres is None:
+        return None, reason
+
+    place, reason = _place(entry)
+    if place is None:
+        return None, reason
+
+    return {**place, 'points': cleaned, 'centres': centres if cleaned else []}, ''
+
+
+def _owned_centres(session, body, commander):
+    """{location: owner name} of the live centres of other commanders' sets on `body`. A deleted
+    or disabled commander owns none: the next sender takes the location."""
+    MapSet, Commander = deposits_orm.MapSet, deposits_orm.Commander
+    statement = (sqlalchemy.select(MapSet).join(Commander, MapSet.commander_id == Commander.id)
+                 .where(MapSet.system_id == body.system_id, MapSet.body_id == body.id,
+                        MapSet.commander_id != commander.id, MapSet.deleted_time.is_(None),
+                        Commander.active.is_(True), Commander.deleted_time.is_(None)))
+    owned = {}
+    for row in session.scalars(statement).all():
+        for centre in json.loads(row.centres):
+            owned[centre['location']] = _name_of(row.commander)
+
+    return owned
+
+
+def store_map_set(session, commander, fields, now):
+    """This commander's set on one body replaces their stored one; `points` [] deletes it. A
+    centre at a location where another commander's live set has one is dropped (first sender owns
+    it). Returns ('new' | 'changed' | 'same', [(location, owner), ...] of the dropped centres)."""
+    MapSet = deposits_orm.MapSet
+    system = deposits_util.get_system(session, fields['system'], fields['system_address'])
+    body = deposits_util.get_body(session, system, fields['body'], fields['body_id'])
+
+    if fields['system_address'] is not None and system.address is None:
+        system.address = fields['system_address']
+
+    if fields['body_id'] is not None and body.journal_id is None:
+        body.journal_id = fields['body_id']
+
+    owned = _owned_centres(session, body, commander)
+    dropped = [(c['location'], owned[c['location']]) for c in fields['centres']
+               if c['location'] in owned]
+    centres = json.dumps([c for c in fields['centres'] if c['location'] not in owned],
+                         separators=(',', ':'))
+    points = json.dumps(fields['points'], separators=(',', ':'))
+
+    statement = sqlalchemy.select(MapSet).where(MapSet.commander_id == commander.id,
+                                                MapSet.body_id == body.id)
+    row = session.scalars(statement).first()
+
+    if row is not None and fields['saved_at'] < row.saved_time:
+        return 'same', dropped
+
+    gone = not fields['points']
+    if row is None and gone:
+        return 'same', dropped
+
+    if row is not None and (row.points, row.centres, row.deleted_time is not None) == (
+            points, centres, gone):
+        row.saved_time = fields['saved_at']
+        return 'same', dropped
+
+    rev = deposits_util.top_map_rev(session) + 1
+    if row is None:
+        row = MapSet(system=system, body=body, commander=commander, uploaded_time=now,
+                     first_rev=rev)
+        session.add(row)
+
+    result = 'new' if row.id is None else 'changed'
+    row.points, row.centres, row.saved_time, row.rev = points, centres, fields['saved_at'], rev
+    row.deleted_time = now if gone else None
+    session.flush()
+
+    return result, dropped
+
+
+def _map_entry(row, commander_id):
+    """One map set as the download sends it; "deleted": true only on a deleted one, "mine": true
+    only on a set of `commander_id`."""
+    entry = {'id': row.id, 'system': _name_of(row.system), 'system_address': row.system.address,
+             'body': _name_of(row.body), 'body_id': row.body.journal_id,
+             'commander': _name_of(row.commander), 'points': json.loads(row.points),
+             'centres': json.loads(row.centres), 'saved_at': _iso(row.saved_time),
+             'first_rev': row.first_rev, 'rev': row.rev}
+
+    if row.deleted_time is not None:
+        entry['deleted'] = True
+
+    if row.commander_id == commander_id:
+        entry['mine'] = True
+
+    return entry
+
+
+# As _seen_full, for map_changes.
+_map_full = {}
+
+
+def map_changes(session, commander_id, after):
+    """Map sets with rev > `after`, oldest change first, at most MAP_PAGE and MAP_PAGE_CHARS of
+    points + centres (at least one) -> (rev to ask from next, list, more). Deleted sets as in
+    seen_changes: left out of a full download. Blacklisted systems as for deposits."""
+    MapSet = deposits_orm.MapSet
+    top = deposits_util.top_map_rev(session)
+    next_page, full_to = _map_full.get(commander_id, (None, 0))
+
+    if after == 0 or after > top:
+        after, full_to = 0, top
+    elif after != next_page:
+        full_to = 0
+
+    load = [sqlalchemy.orm.selectinload(relation)
+            for relation in (MapSet.system, MapSet.body, MapSet.commander)]
+    statement = (sqlalchemy.select(MapSet).where(MapSet.rev > after).options(*load)
+                 .order_by(MapSet.rev).limit(MAP_PAGE))
+    rows, chars = [], 0
+    for row in session.scalars(statement).all():
+        size = len(row.points) + len(row.centres)
+        if rows and chars + size > MAP_PAGE_CHARS:
+            break
+
+        rows.append(row)
+        chars += size
+
+    commander = session.get(deposits_orm.Commander, commander_id)
+    hidden = set() if commander.gets_blacklisted else deposits_util.blacklisted_systems(session)
+    out = [_map_entry(row, commander_id) for row in rows
+           if row.system_id not in hidden and (row.deleted_time is None or row.rev > full_to)]
+    last = rows[-1].rev if rows else after
+
+    if full_to:
+        _map_full[commander_id] = (last, full_to)
 
     return last, out, last < top
 
@@ -872,10 +1097,10 @@ def health():
 
 
 def _check_request(data):
-    """The request's (access_key, deposits, after, with_deleted, seen, seen_after); the key without
-    whitespace around it (pasted along). Raises HTTPException 401, 400 or 413. `seen` and
-    `seen_after` (plugin 8.7.3) never fail a request: not a list / not an integer is logged and
-    read as not sent."""
+    """The request's (access_key, deposits, after, with_deleted, seen, seen_after, maps,
+    maps_after); the key without whitespace around it (pasted along). Raises HTTPException 401,
+    400 or 413. `seen`, `seen_after` (plugin 8.7.3), `maps` and `maps_after` (9.0.0) never fail a
+    request: not a list / not an integer is logged and read as not sent."""
     access_key = data.get('access_key')
     if isinstance(access_key, str):
         access_key = access_key.strip()
@@ -913,7 +1138,20 @@ def _check_request(data):
         logger.warning(f'submit: "seen_after" not an integer 0..{MAX_REV}, ignored')
         seen_after = None
 
-    return access_key, deposits, after, with_deleted, seen, seen_after
+    maps = data.get('maps')
+    if maps is not None and not isinstance(maps, list):
+        logger.warning('submit: "maps" not a list, ignored')
+    maps = maps if isinstance(maps, list) else []
+    if len(maps) > MAX_BATCH:
+        raise fastapi.HTTPException(status_code=413,
+                                    detail=f"Over {MAX_BATCH} map sets in one request")
+
+    maps_after = data.get('maps_after')
+    if maps_after is not None and not _integer(maps_after, MAX_REV):
+        logger.warning(f'submit: "maps_after" not an integer 0..{MAX_REV}, ignored')
+        maps_after = None
+
+    return access_key, deposits, after, with_deleted, seen, seen_after, maps, maps_after
 
 
 def _new_today(session, commander, now):
@@ -985,6 +1223,45 @@ def _store_seen(session, commander, seen, counts, now):
     return added
 
 
+def _store_maps(session, commander, maps, counts, now):
+    """Clean and store each map set, adding to `counts` ('centres_skipped': centres another
+    commander owns). Returns the number of new sets."""
+    added = 0
+
+    for index, entry in enumerate(maps):
+        fields, reason = clean_map_set(entry)
+
+        if fields is None:
+            counts['skipped'] += 1
+            logger.warning(f'submit: CMDR {commander.name!r}, map set {index} skipped: {reason}')
+            continue
+
+        result, dropped = store_map_set(session, commander, fields, now)
+        counts[result] += 1
+        counts['centres_skipped'] += len(dropped)
+        added += result == 'new'
+
+        for location, owner in dropped:
+            logger.info(f'submit: map centre skipped {fields["body"]!r} loc {location}, '
+                        f'CMDR {commander.name!r}: centre set by {owner!r}')
+
+        if result != 'same':
+            logger.info(f'submit: map {result} {fields["body"]!r}, {len(fields["points"])} '
+                        f'points, CMDR {commander.name!r}')
+
+    return added
+
+
+def _map_sets_today(session, commander, now):
+    """Map sets this commander uploaded for the first time in the last 24 h."""
+    MapSet = deposits_orm.MapSet
+    statement = (sqlalchemy.select(sqlalchemy.func.count(MapSet.id))
+                 .where(MapSet.commander_id == commander.id,
+                        MapSet.uploaded_time > now - datetime.timedelta(days=1)))
+
+    return session.scalar(statement)
+
+
 def _seen_today(session, commander, now):
     """Seen rows this commander added in the last 24 h."""
     Seen = deposits_orm.Seen
@@ -995,8 +1272,10 @@ def _seen_today(session, commander, now):
     return session.scalar(statement)
 
 
-def _write_batch(commander_id, deposits, token, counts, now, seen, seen_counts):
-    """Store a batch (deposits, and seen sets into `seen_counts`) under WRITE_LOCK, adding to
+def _write_batch(commander_id, deposits, token, counts, now, seen, seen_counts, maps,
+                 map_counts):
+    """Store a batch (deposits, seen sets into `seen_counts`, map sets into `map_counts`) under
+    WRITE_LOCK, adding to
     `counts`; issue an upload token when the access key was sent (`token` None). Returns
     (commander, issued token or None).
     Raises HTTPException 401 (key disabled since the check), 429 (daily limit), 500.
@@ -1010,6 +1289,7 @@ def _write_batch(commander_id, deposits, token, counts, now, seen, seen_counts):
 
         new_today = _new_today(session, commander, now)
         seen_today = _seen_today(session, commander, now) if seen else 0
+        maps_today = _map_sets_today(session, commander, now) if maps else 0
 
         try:
             fresh = _store_entries(session, commander, deposits, counts, now)
@@ -1026,6 +1306,13 @@ def _write_batch(commander_id, deposits, token, counts, now, seen, seen_counts):
                 logger.warning(f'submit: CMDR {commander.name!r} over {SEEN_PER_DAY} new seen '
                                f'materials in 24 h, batch refused')
                 raise fastapi.HTTPException(status_code=429, detail="Daily limit of seen materials")
+
+            new_sets = _store_maps(session, commander, maps, map_counts, now) if maps else 0
+            if new_sets and maps_today + new_sets > MAP_SETS_PER_DAY:
+                session.rollback()
+                logger.warning(f'submit: CMDR {commander.name!r} over {MAP_SETS_PER_DAY} new map '
+                               f'sets in 24 h, batch refused')
+                raise fastapi.HTTPException(status_code=429, detail="Daily limit of map sets")
 
             issued = deposits_util.issue_token(session, commander, now) if token is None else None
             session.commit()
@@ -1047,7 +1334,8 @@ def submit(data: dict):
     Contract: EDRhinoSpotter docs/UPLOAD.md, README.md.
     Details: docs/code.md#deposits_server
     """
-    access_key, deposits, after, with_deleted, seen, seen_after = _check_request(data)
+    access_key, deposits, after, with_deleted, seen, seen_after, maps, maps_after = \
+        _check_request(data)
 
     # Key check before WRITE_LOCK: a request with a wrong key never waits for or blocks a write.
     now = _utc(datetime.datetime.now(datetime.timezone.utc))
@@ -1067,12 +1355,13 @@ def submit(data: dict):
 
     counts = {'new': 0, 'changed': 0, 'same': 0, 'skipped': 0}
     seen_counts = dict.fromkeys(counts, 0)
+    map_counts = {**counts, 'centres_skipped': 0}
     issued = None
 
     # An empty poll with a token writes nothing: no WRITE_LOCK.
-    if deposits or seen or token is None:
+    if deposits or seen or maps or token is None:
         commander, issued = _write_batch(commander.id, deposits, token, counts, now, seen,
-                                         seen_counts)
+                                         seen_counts, maps, map_counts)
 
     via = 'access key' if token is None else 'upload token'
     logger.info(f'submit: CMDR {commander.name} via {via}{", new upload token" if issued else ""}')
@@ -1081,6 +1370,8 @@ def submit(data: dict):
     # "seen" is the download list, as "deposits".
     if seen:
         answer['seen_counts'] = seen_counts
+    if maps:
+        answer['map_counts'] = map_counts
     if issued:
         answer.update(upload_token=issued.token, expires=issued.expires.isoformat() + 'Z')
 
@@ -1109,5 +1400,16 @@ def submit(data: dict):
             if rows:
                 logger.info(f'submit: CMDR {commander.name} downloads {len(rows)} seen '
                             f'after seen rev {seen_after}')
+
+        # Map sets on their own counter: "map_rev" tells 9.0.0 there is something to fetch.
+        if maps_after is None:
+            answer['map_rev'] = deposits_util.top_map_rev(session)
+        else:
+            map_rev, sets, maps_more = map_changes(session, commander.id, maps_after)
+            answer.update(map_rev=map_rev, maps_more=maps_more, maps=sets)
+
+            if sets:
+                logger.info(f'submit: CMDR {commander.name} downloads {len(sets)} map sets '
+                            f'after map rev {maps_after}')
 
     return answer
