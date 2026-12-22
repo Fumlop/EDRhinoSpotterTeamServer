@@ -13,6 +13,7 @@ import http.server
 import io
 import os
 import pathlib
+import re
 import shutil
 import socket
 import sqlite3
@@ -27,6 +28,10 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 OUT = REPO / 'e2e' / 'out' / 'update_e2e'
 SH = shutil.which('sh') or r'C:\Program Files\Git\bin\sh.exe'
 GIT = ['git', '-c', 'core.autocrlf=false', '-C', str(REPO)]
+# deposits_orm.DB_VERSION of this checkout: what install.bat / install.sh upgrade to (was '2.2.0'
+# written in, so the check failed from 2.5.0 on).
+DB_VERSION = re.search(r"^DB_VERSION = '([^']+)'",
+                       (REPO / 'deposits_orm.py').read_text(encoding='utf-8'), re.M)[1]
 lines = []
 
 
@@ -137,9 +142,9 @@ def update(tag, script, env, archive):
     run = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True, errors='replace')
     after = state(db)
     ok, why = starts(folder, env, port)
-    label = f'{tag} -> 2.2.0, {script}'
+    label = f'{tag} -> {DB_VERSION}, {script}'
     check(f'{label}: exit 0, database upgraded, the new server starts',
-          run.returncode == 0 and before[0] != '2.2.0' and after[0] == '2.2.0' and ok,
+          run.returncode == 0 and before[0] != DB_VERSION and after[0] == DB_VERSION and ok,
           f'[exit {run.returncode}, {before[0]} -> {after[0]}] {why}')
     check(f'{label}: both commanders with their keys and roles, .env unchanged',
           [p[2] for p in before[1]] == ['admin', 'user'] and after[1] == before[1] and (folder / '.env').read_bytes() == settings)

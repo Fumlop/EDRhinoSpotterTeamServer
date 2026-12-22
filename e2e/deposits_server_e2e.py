@@ -1327,8 +1327,8 @@ def main():
         roles = {r[0] for r in conn.execute("SELECT r.name FROM commander c JOIN role r ON r.id = c.role_id")}
         version = conn.execute("SELECT value FROM setting WHERE name = 'db_version'").fetchall()
         logins = conn.execute("SELECT count(*) FROM admin_login").fetchone()[0]
-    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.5.0",
-          roles == {"user"} and logins == 0 and version == [("2.5.0",)], f"{roles} {version}")
+    check("2 upgrade: commanders get role user, empty table admin_login, db_version 2.6.0",
+          roles == {"user"} and logins == 0 and version == [("2.6.0",)], f"{roles} {version}")
     cli("upgrade", env=env)
     check("2 second upgrade: revs unchanged", [r["rev"] for r in rows(db)] == revs, str([r["rev"] for r in rows(db)]))
 
@@ -1380,9 +1380,9 @@ def main():
           early.returncode != 0 and "deposits_cli.py upgrade" in early.stderr and "move deposit.terrain" in early.stderr,
           early.stderr.strip()[-200:])
     code, said = cli("upgrade", env=mig_env)
-    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.5.0",
+    check("3b upgrade: exit 0, one same-named system split off, one body split off, db_version 1.4 -> 2.6.0",
           code == 0 and "1 same-named systems split off" in said and "1 split off per system" in said
-          and "db_version: before 1.5.0 -> 2.5.0" in said, said.strip().replace("\n", " | ")[-400:])
+          and "db_version: before 1.5.0 -> 2.6.0" in said, said.strip().replace("\n", " | ")[-400:])
     with sqlite3.connect(v14_db) as conn:
         systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
         bodies = conn.execute("SELECT b.name, s.address FROM body b JOIN system s ON s.id = b.system_id "
@@ -1397,8 +1397,8 @@ def main():
     with sqlite3.connect(v14_db) as conn:
         again_rows = conn.execute("SELECT count(*) FROM deposit").fetchone()[0]
         again_systems = conn.execute("SELECT name, address FROM system ORDER BY name, address").fetchall()
-    check("3b db_version 2.5.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
-          version == [("2.5.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
+    check("3b db_version 2.6.0 stored; a second upgrade: exit 0, no schema step, rows and systems unchanged",
+          version == [("2.6.0",)] and again_code == 0 and "Rebuilt" not in again and "Moved" not in again
           and again_rows == 4 and again_systems == systems, f"{version} {again.strip()[-120:]!r} {again_rows}")
     check("3b systems: E2E Mig twice (7001, 7002), E2E Mig NoAddr without",
           systems == [("E2E Mig", 7001), ("E2E Mig", 7002), ("E2E Mig NoAddr", None)], str(systems))

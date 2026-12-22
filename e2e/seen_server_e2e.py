@@ -168,8 +168,8 @@ def upgrade():
     first = cli(REPO, 'upgrade')
     tables = {row[0] for row in query("SELECT name FROM sqlite_master WHERE type = 'table'")}
     version = query("SELECT value FROM setting WHERE name = 'db_version'")[0][0]
-    check('2 upgrade: table seen, db_version 2.5.0, deposits kept',
-          'seen' in tables and version == '2.5.0'
+    check('2 upgrade: table seen, db_version 2.6.0, deposits kept',
+          'seen' in tables and version == '2.6.0'
           and query('SELECT count(*) FROM deposit')[0][0] == before == 1,
           f'{version}, {before} deposits, {first.strip().splitlines()[-1]!r}')
     second = cli(REPO, 'upgrade')
@@ -183,9 +183,10 @@ def store():
 
     status, answer = post('Ada', deposits=[deposit(BODY, 11.0)])
     check('4 a request without "seen" (plugin before 8.7.3): as before, plus features '
-          '["seen", "seen_owner"], seen_rev 0',
+          '["seen", "seen_owner", "maps"] (2.6.0), seen_rev 0',
           status == 200 and answer.get('new') == 1 and 'seen_counts' not in answer
-          and answer.get('features') == ['seen', 'seen_owner'] and answer.get('seen_rev') == 0,
+          and answer.get('features') == ['seen', 'seen_owner', 'maps']
+          and answer.get('seen_rev') == 0,
           str(answer))
     rev_deposits = answer.get('rev')
 
