@@ -1,4 +1,4 @@
-"""Team maps: upload, store, download (2.6.0). Premise: e2e/map_server.md
+"""Team maps: upload, store, download (2.6.0, admin delete 3.0.0). Premise: e2e/map_server.md
 
     py -3.13 e2e/map_server_e2e.py       the plugin's Python (3.13, requests); .venv here; ~30 s
     git tag v2.5.2 here
@@ -258,22 +258,21 @@ def store():
           f'{answer.get("map_counts")} Bob centres {bob[1]}')
 
     status, answer = post('Ada', maps=[map_set([], '2026-12-22T10:30:00Z', [centre(4)])])
-    gone = stored('Ada')
+    check("10 Ada's [] (3.0.0: only the admin deletes): skipped 1, her set unchanged",
+          status == 200 and answer.get('map_counts', {}).get('skipped') == 1
+          and stored('Ada') == changed, f'{answer.get("map_counts")} {stored("Ada")[2:]}')
+
+    post('Ada', maps=[map_set(points(20), '2026-12-22T10:32:00Z')])
     status, answer = post('Bob', maps=[map_set(points(30, lat=-12.05), '2026-12-22T10:35:00Z',
                                                [centre(4, -12.06), centre(7, -12.2)])])
-    check("10 Ada's [] deletes her set (new rev, points [], centres []); loc 4 free: Bob's centre "
-          "there stored on his next upload",
-          gone[0] == [] and gone[1] == [] and gone[4] and gone[3] > bob[3]
-          and [c['location'] for c in stored('Bob')[1]] == [4, 7]
-          and answer.get('map_counts', {}).get('centres_skipped') == 0,
-          f'Ada {gone[2:]}, Bob centres {stored("Bob")[1]}')
-
+    bob_centres = [c['location'] for c in stored('Bob')[1]]
     status, answer = post('Ada', maps=[map_set(points(20), '2026-12-22T10:40:00Z', [centre(4)])])
     back = stored('Ada')
-    check("11 Ada sends again after []: live, first_rev 1 kept (paint order), loc 4 now Bob's: "
-          "dropped",
-          back[4] is False and back[2] == 1 and back[1] == []
-          and answer.get('map_counts', {}).get('centres_skipped') == 1, f'{back[2:]} {back[1]}')
+    check("11 Ada drops her centre: loc 4 free, Bob's stored on his next upload; Ada's centre "
+          "there again: dropped, first_rev 1 kept (paint order)",
+          bob_centres == [4, 7] and back[4] is False and back[2] == 1 and back[1] == []
+          and answer.get('map_counts', {}).get('centres_skipped') == 1,
+          f'Bob {bob_centres}, Ada {back[2:]} {back[1]}')
 
     with sqlite3.connect(DB) as conn:
         conn.execute("UPDATE commander SET active = 0 WHERE name = 'Bob'")
@@ -299,6 +298,7 @@ def store():
 
     n = query('SELECT count(*) FROM map_set')[0][0]
     bad = [map_set(points(MAX_POINTS + 1), '2026-12-22T11:00:00Z'),
+           map_set([], '2026-12-22T11:00:00Z', [centre(5)]),
            map_set([[91.0, 0.0]], '2026-12-22T11:00:00Z'),
            map_set([[0.0, 181.0]], '2026-12-22T11:00:00Z'),
            map_set([[0.0]], '2026-12-22T11:00:00Z'),
@@ -342,10 +342,59 @@ def store():
           (answer.get('rev'), answer.get('seen_rev')) == revs, f'{revs} -> {answer}')
 
 
-def teammates():
+def admin_login():
+    """press(path, **form) -> status code, as the logged-in main admin."""
+    login = requests.post(ADMIN + '/login', data={'name': '', 'password': PASSWORD}, timeout=10,
+                          headers={'Sec-Fetch-Site': 'same-origin'}, allow_redirects=False)
+    cookie = {'Cookie': login.headers.get('Set-Cookie', '').split(';')[0],
+              'Sec-Fetch-Site': 'same-origin'}
+
+    def press(path, **data):
+        return requests.post(ADMIN + path, data=data, headers=cookie, timeout=10,
+                             allow_redirects=False).status_code
+
+    def page(path, **params):
+        return requests.get(ADMIN + path, params=params, headers=cookie, timeout=10).text
+
+    return press, page
+
+
+def set_id(name, body):
+    statement = ('SELECT m.id FROM map_set m JOIN body b ON b.id = m.body_id '
+                 'JOIN commander c ON c.id = m.commander_id WHERE c.name = ? AND b.name = ?')
+
+    return query(statement, name, body)[0][0]
+
+
+def admin_delete(press, page):
     gone_body = f'{SYSTEM} 5 d'
     post('Cleo', maps=[map_set(points(4, lat=-40.0), '2026-12-22T11:30:00Z', body=gone_body)])
-    post('Cleo', maps=[map_set([], '2026-12-22T11:35:00Z', body=gone_body)])
+    before = stored('Cleo', gone_body)
+    listed = page('/maps')
+    count = 'SELECT count(*) FROM map_set'
+    sets = query(count)[0][0]
+    pressed = press(f'/maps/{set_id("Cleo", gone_body)}/delete', back='/maps')
+    gone = stored('Cleo', gone_body)
+    check('20 admin Maps page lists every set with points and Delete; Delete marks the set deleted '
+          'with a new map rev, points and centres []',
+          '>Maps<' in listed and gone_body in listed and 'Cleo' in listed
+          and listed.count('/delete"') == sets
+          and pressed == 303 and gone[:2] == ([], []) and gone[4] and gone[3] > before[3]
+          and gone[2] == before[2], f'{pressed} {before[2:]} -> {gone[2:]}')
+
+    status, answer = post('Cleo', maps=[map_set(points(6, lat=-40.0), '2026-12-22T11:40:00Z',
+                                                [centre(9, -40.0)], body=gone_body)])
+    shown = page('/maps', commander='Cleo')
+    check('21 Cleo sends that body again (newer, changed): skipped, stays deleted, rev kept; the '
+          'list filtered by commander shows Cleo only, the deleted set greyed "deleted"',
+          answer.get('map_counts', {}).get('skipped') == 1 and stored('Cleo', gone_body) == gone
+          and 'deleted 2026' in shown and 'Ada' not in shown and 'Bob' not in shown,
+          f'{answer.get("map_counts")} {stored("Cleo", gone_body)[2:]}')
+
+
+def teammates():
+    press, page = admin_login()
+    admin_delete(press, page)
     entries, top, pages = download('Bob')
     shapes = list(SHAPES)
     live = {(e['commander'], e['body']) for e in entries}
@@ -377,7 +426,7 @@ def teammates():
           and more == [True] * (len(more) - 1) + [False],
           f'pages (sets, chars): {shapes}')
 
-    post('Cleo', maps=[map_set([], '2026-12-22T12:00:00Z', body=f'{SYSTEM} 4 c')])
+    press(f'/maps/{set_id("Cleo", f"{SYSTEM} 4 c")}/delete', back='/maps')
     post('Ada', maps=[map_set(points(25), '2026-12-22T12:05:00Z')])
     more, last, _ = download('Bob', top)
     seen = {(e['commander'], bool(e.get('deleted'))) for e in more}
@@ -396,15 +445,6 @@ def teammates():
     with sqlite3.connect(DB) as conn:
         conn.execute('DELETE FROM blacklist')
         conn.execute("UPDATE commander SET gets_blacklisted = 0 WHERE name = 'Cleo'")
-
-    login = requests.post(ADMIN + '/login', data={'name': '', 'password': PASSWORD}, timeout=10,
-                          headers={'Sec-Fetch-Site': 'same-origin'}, allow_redirects=False)
-    cookie = {'Cookie': login.headers.get('Set-Cookie', '').split(';')[0],
-              'Sec-Fetch-Site': 'same-origin'}
-
-    def press(path, **data):
-        return requests.post(ADMIN + path, data=data, headers=cookie, timeout=10,
-                             allow_redirects=False).status_code
 
     _, bob_rev, _ = download('Bob', last)
     added = press('/blacklist', name=SYSTEM)
@@ -426,9 +466,11 @@ def limit():
           'nothing stored',
           status == 429 and query('SELECT count(*) FROM map_set')[0][0] == n, f'{status} {answer}')
     log = ''.join(p.read_text(encoding='utf-8') for p in (OUT / 'logs').glob('*'))
-    check('19 log: the skipped centre named with its owner, no home path',
+    check('19 log: the skipped centre named with its owner, the admin delete, the skipped resend '
+          'of a deleted set; no home path',
           re.search(r"map centre skipped .* loc 4, CMDR 'Bob': centre set by 'Ada'", log)
-          and os.path.expanduser('~') not in log, '')
+          and re.search(r'admin: map \d+ deleted', log)
+          and "deleted by the admin" in log and os.path.expanduser('~') not in log, '')
     stop()
 
 

@@ -25,9 +25,13 @@ table `map_set`, replaced by each upload; downloads after `"maps_after"` on a co
   their points refused along with it; `centres_skipped` not counted; a centre at another location
   of theirs dropped too; a disabled or deleted commander's centre still blocking the location.
   Checks 9, 11b (disabled), 11c (deleted, still active).
-- Delete: `[]` not marking the set deleted with a new rev; the freed location not taken by the
-  next sender; a re-upload after `[]` given a new `first_rev` (paint order would change). Checks
-  10, 11.
+- `[]` (3.0.0): a set with no points stored or deleting the stored one (only the admin deletes).
+  Checks 10, 12. A location freed by the owner's set without its centre not taken by the next
+  sender; a later change given a new `first_rev` (paint order would change). Check 11.
+- Admin (3.0.0): the Maps page not listing a set or its Delete; Delete not marking it deleted with
+  a new map rev and `[]` points and centres, or changing `first_rev`; a resend of the deleted set
+  stored or bringing it back; the commander filter showing others; the deleted set not marked.
+  Checks 20, 21; log line 19.
 - Validation: a bad set stored or the whole batch refused for it; unknown keys refused; more than
   MAX_POINTS points stored; a huge integer (10^400) in a point or `border_m` failing the whole
   batch with 500 instead of skipping the set; `"maps"` not a list or `"maps_after"` not an integer failing the
@@ -50,6 +54,6 @@ table `map_set`, replaced by each upload; downloads after `"maps_after"` on a co
 ## Not covered
 
 - The plugin side (merge, compaction, display): its own E2E.
-- The admin pages: map sets are shown nowhere.
+- The Maps page's system/body search and the LIST_MAX cap: same query shape as Deposits, not run.
 - A commander deleted by the admin: their sets stay and are downloaded, as their seen rows and
   deposits; their centres stop blocking (checks 11b disabled, 11c deleted).
