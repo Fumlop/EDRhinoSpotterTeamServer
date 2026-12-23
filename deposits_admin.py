@@ -51,8 +51,8 @@ if TEAM_URL.startswith(('https://', 'http://')):
 # Bytes of a form; the longest is a commander name.
 MAX_FORM = 16 * 1024
 
-# Deposits on the Deposits page, newest uploads first; then grouped by system. NEWEST without a
-# filter, LIST_MAX with one.
+# Deposits on the Deposits page and map sets on the Maps page, newest uploads first; then grouped
+# by system. NEWEST without a filter, LIST_MAX with one.
 LIST_MAX = 2000
 NEWEST = 20
 
@@ -703,7 +703,8 @@ def _commander_details(c, spotted, now, login, link_end):
 
 
 def _home_counts(session):
-    """(live deposits, deleted ones, newest upload time) for the control room."""
+    """(live deposits, deleted ones, newest upload time, bodies with a live deposit, live map
+    sets) for the control room."""
     Deposit = deposits_orm.Deposit
     count = sa.func.count(Deposit.id)
 
@@ -716,7 +717,15 @@ def _home_counts(session):
     statement = sa.select(sa.func.max(Deposit.uploaded_time))
     newest = session.scalar(statement)
 
-    return live, deleted, newest
+    statement = (sa.select(sa.func.count(sa.distinct(Deposit.body_id)))
+                 .where(Deposit.deleted_time.is_(None)))
+    bodies = session.scalar(statement)
+
+    MapSet = deposits_orm.MapSet
+    statement = sa.select(sa.func.count(MapSet.id)).where(MapSet.deleted_time.is_(None))
+    maps = session.scalar(statement)
+
+    return live, deleted, newest, bodies, maps
 
 
 def _spot_edges(span, now):
@@ -1086,7 +1095,7 @@ def home(spots: str = '3m', show: str = ''):
     edges = _spot_edges(span, now)
 
     with deposits_orm.SessionFactory() as session:
-        live, deleted, newest = _home_counts(session)
+        live, deleted, newest, bodies, maps = _home_counts(session)
         spot_counts = _spot_counts(session, edges)
         commanders, _, _ = _crew(session)
         finds = deposits_stats.latest(session, now)
@@ -1112,6 +1121,10 @@ def home(spots: str = '3m', show: str = ''):
 <div class="cards">
 <div class="card stat"><span class="label">Deposits</span>
 {deposit_counts}</div>
+<div class="card stat" title="Number of bodies we have spots on"><span class="label">Bodies</span>
+<span class="big" id="bodies">{bodies}</span></div>
+<div class="card stat"><span class="label">PML Maps</span>
+<a class="big" id="maps" href="/maps">{maps}</a></div>
 <div class="card stat"><span class="label">Commanders</span>
 <a class="big" href="/commanders">{active}</a>
 <span class="dim">active · {len(commanders) - active} disabled</span></div>
@@ -1983,20 +1996,12 @@ def _map_row(row, back):
                   f'<button class="danger">Delete</button></form>')
 
     points = len(json.loads(row.points))
-    centres = ', '.join(_centre_text(centre) for centre in json.loads(row.centres))
 
     return (f'<tr{" class=dim" if row.deleted_time else ""}>'
             f'<td>{_e(_name_of(row.body))}</td><td>{_e(_name_of(row.commander))}</td>'
-            f'<td class="mono">{points}</td><td class="mono">{_e(centres)}</td>'
+            f'<td class="mono">{points}</td>'
             f'<td class="mono">{_e(_when(row.saved_time))}</td>'
             f'<td class="mono">{_e(_when(row.uploaded_time))}</td><td>{action}</td></tr>')
-
-
-def _centre_text(centre):
-    """'loc 4 (1800 m)', or 'loc 4' without a border."""
-    border = centre.get('border_m')
-
-    return f'loc {centre["location"]}' + (f' ({border:.0f} m)' if border else '')
 
 
 def _name_of(row):
@@ -2011,7 +2016,7 @@ def _map_block(name, rows, back, open_all):
                f'{_plural(sum(len(json.loads(r.points)) for r in live), "point")}')
     if len(rows) > len(live):
         summary += f' · {len(rows) - len(live)} deleted'
-    header = _heads('Body', 'Shared by', 'Points', 'Centres', 'Saved', 'Uploaded', '')
+    header = _heads('Body', 'Shared by', 'Points', 'Saved', 'Uploaded', '')
     lines = ''.join(_map_row(r, back) for r in rows)
 
     return (f'<details class="sys"{" open" if open_all else ""}>'
@@ -2019,13 +2024,13 @@ def _map_block(name, rows, back, open_all):
             f'<div class="scroll"><table class="spots">{header}{lines}</table></div></details>')
 
 
-def _maps_statement(q, commander):
+def _maps_statement(q, commander, limit):
     """Map sets whose system or body name holds `q`, shared by `commander` (name part), newest
-    upload first, at most LIST_MAX."""
+    upload first, at most `limit`."""
     MapSet, Body = deposits_orm.MapSet, deposits_orm.Body
     statement = (sa.select(MapSet).join(MapSet.body).outerjoin(MapSet.system)
                  .outerjoin(MapSet.commander).order_by(MapSet.uploaded_time.desc())
-                 .limit(LIST_MAX))
+                 .limit(limit))
     if q:
         like = f'%{q}%'
         statement = statement.where(sa.or_(Body.name.ilike(like),
@@ -2039,7 +2044,8 @@ def _maps_statement(q, commander):
 @app.get('/maps')
 def maps_page(q: str = '', commander: str = ''):
     with deposits_orm.SessionFactory() as session:
-        statement = _maps_statement(q, commander)
+        limit = LIST_MAX if q or commander else NEWEST
+        statement = _maps_statement(q, commander, limit)
         rows = session.scalars(statement).all()
         systems = {}
         for row in rows:
@@ -2050,7 +2056,10 @@ def maps_page(q: str = '', commander: str = ''):
 
     blocks = blocks or '<p class="dim" style="padding:12px 16px">Nothing found.</p>'
     capped = ''
-    if len(rows) == LIST_MAX:
+    if len(rows) == limit == NEWEST:
+        capped = (f'<p class="dim" id="capped">The newest {NEWEST} shown: search by system, '
+                  f'body or commander for the rest.</p>')
+    elif len(rows) == limit:
         capped = f'<p class="bad">Only the newest {LIST_MAX} shown: narrow the search.</p>'
 
     return _page('Maps', f"""

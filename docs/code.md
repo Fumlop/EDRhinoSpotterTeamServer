@@ -180,7 +180,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `_send_again(session, systems)` | a new `rev` for every deposit there, a new seen rev for every live seen row and a new map rev for every live map set there, so plugins past their old one download them; returns (deposits, seen rows) |
 | `backup_now()` | POST /backup; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
-| `_home_counts(session)` | deposit numbers for the control room |
+| `_home_counts(session)` | deposit numbers, bodies with a live deposit, live map sets for the control room (3.0.1) |
 | `_spot_edges(span, now)`, `_spot_counts(session, edges)`, `_spots_section(span, edges, counts)` | chart on the control room: edges of the bars of a `SPOT_SPANS` range, live deposits per bar by `marked_time` (none: `uploaded_time`), bars with filter links and table |
 | `_crew(session)` | commanders, number of deleted ones, deposits spotted by each |
 | `_commander_row(c, spotted, now, login, link_end)` | two table rows of one commander: the columns, and `_commander_details`, shown while the name is unfolded; only what this admin may change |

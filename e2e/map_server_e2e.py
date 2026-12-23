@@ -471,7 +471,52 @@ def limit():
           re.search(r"map centre skipped .* loc 4, CMDR 'Bob': centre set by 'Ada'", log)
           and re.search(r'admin: map \d+ deleted', log)
           and "deleted by the admin" in log and os.path.expanduser('~') not in log, '')
+    admin_list()
     stop()
+
+
+def admin_list():
+    """Maps page default NEWEST (20), all on a search; control room Bodies and PML
+    Maps cards. 25 sets of Ada written into the db (MAP_SETS_PER_DAY 12 stops them by upload)."""
+    ada_set = ("SELECT m.system_id, m.commander_id FROM map_set m JOIN commander c "
+               "ON c.id = m.commander_id WHERE c.name = 'Ada'")
+    add_body = 'INSERT INTO body (name, system_id, journal_id) VALUES (?, ?, ?)'
+    add_set = ('INSERT INTO map_set (system_id, body_id, commander_id, points, centres, '
+               'saved_time, uploaded_time, first_rev, rev) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)')
+    with sqlite3.connect(DB) as conn:
+        system_id, ada = conn.execute(ada_set).fetchone()
+        for i in range(25):
+            body = conn.execute(add_body, (f'{SYSTEM} {i} list', system_id, 500 + i)).lastrowid
+            conn.execute(add_set, (system_id, body, ada, '[[1.0, 2.0]]', '[]',
+                                   '2026-12-22 14:00:00', f'2027-01-01 00:{i:02d}:00'))
+
+    _, page = admin_login()
+    plain, found, home = page('/maps'), page('/maps', commander='Ada'), page('/')
+    searched = page('/maps', q='list')
+
+    newest = [f'{SYSTEM} {i} list<' for i in range(5, 25)]
+    older = [f'{SYSTEM} {i} list<' for i in range(5)]
+    ada_count = ("SELECT count(*) FROM map_set m JOIN commander c ON c.id = m.commander_id "
+                 "WHERE c.name = 'Ada'")
+    body_count = 'SELECT count(DISTINCT body_id) FROM deposit WHERE deleted_time IS NULL'
+    deposit_count = 'SELECT count(*) FROM deposit WHERE deleted_time IS NULL'
+    live_count = 'SELECT count(*) FROM map_set WHERE deleted_time IS NULL'
+    ada_sets, bodies = query(ada_count)[0][0], query(body_count)[0][0]
+    deposits, live = query(deposit_count)[0][0], query(live_count)[0][0]
+
+    check('22 Maps page without a search: the 20 newest uploads and the "search for the rest" '
+          'note, no Centres column; Shared by Ada and a body search list all; control room Bodies '
+          '(bodies with a live deposit) and PML Maps (live sets) cards',
+          plain.count('/delete"') == 20
+          and all(n in plain for n in newest) and not any(n in plain for n in older)
+          and 'id="capped"' in plain and 'Centres' not in plain
+          and found.count('/delete"') == ada_sets and 'id="capped"' not in found
+          and all(n in searched for n in newest + older) and searched.count('/delete"') == 25
+          and f'id="bodies">{bodies}<' in home and f'id="maps" href="/maps">{live}<' in home
+          and 'title="Number of bodies we have spots on"' in home and live > 25
+          and bodies == 1 and deposits >= 2,
+          f'Ada {ada_sets}, bodies {bodies}, deposits {deposits}, live {live}, '
+          f'{sum(n in plain for n in newest)}/20 newest, {sum(n in plain for n in older)} older')
 
 
 def main():

@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.1
+
+No database change.
+
+- Maps page: without a search the 20 newest uploads (`NEWEST`, as Deposits), a note says to search for the rest; a search lists up to `LIST_MAX` as before. Column *Centres* dropped.
+- Control room: cards *Bodies* (bodies with a live deposit, hover text) and *PML Maps* (live map sets, links to Maps) next to *Deposits*.
+- Tests: `e2e/map_server_e2e.py` 26/26 (check 22 new); `e2e/deposits_server_e2e.py` 270/272 (check 14 fails with EDMC open: its upload timer writes the live files).
+
 ## 3.0.0
 
 No database change.
