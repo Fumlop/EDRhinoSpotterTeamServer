@@ -35,7 +35,7 @@ FastAPI, Uvicorn, SQLAlchemy.
 ![Control room](docs/admin-control-room.png)
 
 **Control room**: is the server running, is there a newer release, how many
-deposits and commanders, newest upload, database size.
+deposits, bodies with a spot, PML maps and commanders, newest upload, database size.
 *Find of the day* (FOD): the spot worth most on the newest day (UTC) with a find, rigs x average price of the
 material. *Latest finds*: the five newest.
 *Spots scouted* shows how many spots were marked over time: *12m*, *6m*, *3m*, *1m* or *1d*.
@@ -85,9 +85,9 @@ RhinoSpotter 8.1.0 and newer flags its copy "deleted on server"; older plugins k
 Undo: restore a backup.
 
 **Maps** (3.0.0): the driven ground each commander shares per body (RhinoSpotter 9.0.0), by system.
-Search by system or body, or by who shared it. *Points*: drive points; *Centres*: the locations
-whose centre and border the set carries (the first to share one owns it). *Delete* takes the set
-out of the team download and frees its centres; a resend does not bring it back. Only the admin
+Without a search the 20 newest uploads; search by system or body, or by who shared it, for the
+rest. *Points*: drive points. *Delete* takes the set out of the team download and frees its
+centres; a resend does not bring it back. Only the admin
 deletes a map. Undo: restore a backup.
 
 **Blacklist**: systems whose deposits only commanders with *Blacklist-System* ticked get, for example your core systems. Enter the system name

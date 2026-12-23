@@ -32,6 +32,11 @@ table `map_set`, replaced by each upload; downloads after `"maps_after"` on a co
   a new map rev and `[]` points and centres, or changing `first_rev`; a resend of the deleted set
   stored or bringing it back; the commander filter showing others; the deleted set not marked.
   Checks 20, 21; log line 19.
+- Admin list (3.0.1): without a search more or other than the 20 newest uploads, or no note that a
+  search shows the rest; the Centres column back; a commander or body search cut at 20; the control room
+  Bodies card not the bodies with a live deposit, PML Maps not the live sets, the Bodies hover
+  text missing. Check 22 (25 sets written into the db: MAP_SETS_PER_DAY stops them by upload; the run's live
+  deposits, at least 2, lie on 1 body, so Bodies differs from Deposits).
 - Validation: a bad set stored or the whole batch refused for it; unknown keys refused; more than
   MAX_POINTS points stored; a huge integer (10^400) in a point or `border_m` failing the whole
   batch with 500 instead of skipping the set; `"maps"` not a list or `"maps_after"` not an integer failing the
@@ -54,6 +59,7 @@ table `map_set`, replaced by each upload; downloads after `"maps_after"` on a co
 ## Not covered
 
 - The plugin side (merge, compaction, display): its own E2E.
-- The Maps page's system/body search and the LIST_MAX cap: same query shape as Deposits, not run.
+- The Maps page's system/body search and the LIST_MAX cap on a search: same query shape as
+  Deposits, not run.
 - A commander deleted by the admin: their sets stay and are downloaded, as their seen rows and
   deposits; their centres stop blocking (checks 11b disabled, 11c deleted).
