@@ -26,7 +26,8 @@ answer with `changes` (download).
 | `DayFiles` | logging handler: `server-<date>.<n>.log`, next file each day and at `LOG_MB` |
 | `DayFiles._open(day, need)` | continue the newest file of the day or start the next, then `_prune` |
 | `DayFiles._prune(day)` | delete files older than `LOG_DAYS` days and the oldest over `LOG_DAYS` files |
-| `DayFiles._files()` | (date, n, path) of the log files, oldest first |
+| `DayFiles._files()`, `log_files(folder)` | (date, n, path) of the log files, oldest first |
+| `newest_file()` | path of the newest log file in `LOG_DIR`, None without one |
 | `_today()` | local date |
 | `_is_file(stream)` | stream is redirected to a file |
 
@@ -148,10 +149,12 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `make_invite(id)` | POST /commanders/{id}/invite: new one-time link, shown once; main login only |
 | `_main_login()`, `_may_change(commander)` | 403 unless the main login sends the request; the second only for commanders with role admin |
 | `_log(message)` | INFO line of a change with the invited admin's name |
-| `home(spots, show)` | GET /: status cards, find of the day, latest finds, chart, backups |
+| `home(spots)` | GET /: backup alarm, status cards, find of the day, latest finds, chart |
 | `statistics()`, `_share_row(spots)` | GET /statistics: totals, one bar per material from `BAR_MIN` spots on, its parts the spots by rig count |
 | `_find_card(find, now)`, `_latest_section(finds, best, now)`, `_rigs_text(rigs)`, `_day(moment, now)` | find of the day and latest finds on the control room |
-| `_backup_parts(unfolded)`, `_age(seconds)` | banner when there is no backup or the newest is over `BACKUP_LATE_S` old, folded list of the copies |
+| `_backup_parts()`, `_age(seconds)` | banner when there is no backup or the newest is over `BACKUP_LATE_S` old, panel with the list of the copies |
+| `backups_page()` | GET /backups: banner and list of `_backup_parts` |
+| `log_page()`, `_log_tail()` | GET /log, main login only: last `LOG_LINES` lines of `deposits_log.newest_file()`, newest on top, read from its last `LOG_TAIL_BYTES`; Refresh is a GET of the same page |
 | `commanders_page(role)` | GET /commanders; `?role=admin`, `user` or `waiting` (key link not opened) |
 | `_crew_page(box, role)` | the commanders page with a box on top: the invite form, or the answer to a button |
 | `_invite_box(name, error)` | form for a new commander: name, `rights` (`full` / `trial`), `trial` |
@@ -178,7 +181,7 @@ Tables: `AdminLogin` (admin page login of a commander), `AdminSession` (who is l
 | `blacklist_add(name, address)` | POST /blacklist: name, address or both |
 | `blacklist_remove(id)` | POST /blacklist/{id}/remove: `_send_again` for the systems no other entry hides |
 | `_send_again(session, systems)` | a new `rev` for every deposit there, a new seen rev for every live seen row and a new map rev for every live map set there, so plugins past their old one download them; returns (deposits, seen rows) |
-| `backup_now()` | POST /backup; main login only |
+| `backup_now()` | POST /backup, back to /backups; main login only |
 | `_delete(session, deposits)` | soft delete: `deleted_time` and a new `rev`, so plugins learn it by download |
 | `_home_counts(session)` | deposit numbers, bodies with a live deposit, live map sets for the control room (3.0.1) |
 | `_spot_edges(span, now)`, `_spot_counts(session, edges)`, `_spots_section(span, edges, counts)` | chart on the control room: edges of the bars of a `SPOT_SPANS` range, live deposits per bar by `marked_time` (none: `uploaded_time`), bars with filter links and table |

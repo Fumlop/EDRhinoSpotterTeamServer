@@ -25,6 +25,34 @@ BACKUPS = pathlib.Path(OUT, "backups")
 MINUTE, DAY = datetime.timedelta(minutes=1), datetime.timedelta(days=1)
 NAME = "CMDR <i>Stats</i>"
 lines = []
+LOGS = pathlib.Path(OUT, "logs")
+TODAY = datetime.date.today().isoformat()      # local date, as deposits_log names the files
+SEED = "2000-01-01 00:00:00,000 INFO seed {:04d} <b>e2e</b> " + "x" * 950 + " end"
+SEED_SHOWN = re.compile(r"2000-01-01 00:00:00,000 INFO seed (\d{4}) "
+                        r"&lt;b&gt;e2e&lt;/b&gt; x{950} end")
+
+
+def seed_logs():
+    """Log page (check 9): .10 the newest file of today, 400 lines of 1 KB, over LOG_TAIL_BYTES
+    (256 KiB), so the page starts inside a line; .9 and server-other.log decoys (a sort of the
+    names as text puts .9 last)."""
+    LOGS.mkdir()
+    (LOGS / f"server-{TODAY}.9.log").write_text("decoy line\n", encoding="utf-8")
+    (LOGS / "server-other.log").write_text("other line\n", encoding="utf-8")
+    seeded = "".join(SEED.format(n) + "\n" for n in range(400))
+    (LOGS / f"server-{TODAY}.10.log").write_text(seeded, encoding="utf-8", newline="\n")
+
+
+def log_lines(page):
+    """Lines of the Log page's text, top first."""
+    body = re.search(r'<pre class="mono" id="log"[^>]*>(.*?)</pre>', page, re.S)
+
+    return body[1].split("\n") if body else []
+
+
+def descending(numbers, top):
+    """`numbers` are top, top - 1, ... without a gap."""
+    return numbers == list(range(top, top - len(numbers), -1))
 
 
 def check(name, ok, detail=""):
@@ -66,6 +94,7 @@ def main():
     port, admin_port = free_port(), free_port()
     env_file = os.path.join(OUT, "stats.env")
     pathlib.Path(env_file).write_text(f"ADMIN_PASSWORD={PASSWORD}\nADMIN_PORT={admin_port}\nTEAM_URL=http://127.0.0.1:{port}/submit\n", encoding="utf-8")
+    seed_logs()
     env = {**os.environ, "DEPOSITS_ENV": env_file, "DEPOSITS_DB": DB, "PID_FILE": os.path.join(OUT, "server.pid"),
            "LOG_DIR": os.path.join(OUT, "logs")}
     log = open(os.path.join(OUT, "server.log"), "w", encoding="utf-8")
@@ -90,9 +119,11 @@ def main():
                 time.sleep(0.5)
 
         page, stats = home(), call(admin + "/statistics", auth=True)
-        check("1 no deposits: no find of the day, no latest finds, 0 found, 0 of 38 materials, no bar",
+        check("1 no deposits: no find of the day, no latest finds, 0 found, 0 of 37 materials, "
+              "no bar",
               fod(page) == "Find of the day FOD - none yet" and latest(page) == [] and shares(stats) == {}
-              and "0 spots found so far" in plain(stats) and "0 of 38 materials" in plain(stats) and "38 materials not found yet" in plain(stats), fod(page))
+              and "0 spots found so far" in plain(stats) and "0 of 37 materials" in plain(stats)
+              and "37 materials not found yet" in plain(stats), fod(page))
 
         added = call(admin + "/commanders", form={"name": NAME, "trial": ""}, auth=True)
         opened = call(added.split("<code>")[1].split("</code>")[0], form={}, auth=True)
@@ -143,18 +174,22 @@ def main():
         live = len(sent) - len(gone)
         medals = sum(1 for n, s in enumerate(sent) if n not in gone and s[1] >= 4)
         check("5 totals: found, not depleted, 4 rigs or more, materials",
-              f"{live} spots found so far {live - 2} not depleted {medals} with 4 rigs or more {len(counted)} of 38 materials" in words, words[60:330])
+              f"{live} spots found so far {live - 2} not depleted {medals} with 4 rigs or more "
+              f"{len(counted)} of 37 materials" in words, words[60:330])
         check("5 few spots, no rig count and not found: named below the bars",
               "too few for a bar: Monazite 2, Ruby 2, Alexandrite 1, Copper 1, Water 1." in words and "1 spot without a rig count" in words
-              and "31 materials not found yet" in words and "Painite" not in words, words[-700:-400])
+              and "30 materials not found yet" in words and "Painite" not in words,
+              words[-700:-400])
 
         check("6 markup in names only as text", not re.search(r"<(i|u)>", page) and "&lt;i&gt;Stats" in page)
 
         copies = sorted(BACKUPS.glob("*.db"))
-        calm = 'id="backup-alarm"' not in page and '<details class="panel folded" id="backups"><summary><h2>Backups</h2>' in page
-        check("7 backup made at the start: no alarm, the list folded, the menu link opens it",
-              len(copies) == 1 and calm and 'href="/?show=backups#backups"' in page
-              and 'id="backups" open>' in call(admin + "/?show=backups", auth=True) and copies[0].name in page, len(copies))
+        listed = call(admin + "/backups", auth=True)
+        calm = 'id="backup-alarm"' not in page + listed and 'id="backups"' not in page
+        check("7 backup made at the start: no alarm, the list only on the menu's Backups page",
+              len(copies) == 1 and calm and 'href="/backups"' in page
+              and '<h1>Backups</h1>' in listed and 'id="backups"' in listed
+              and copies[0].name in listed and copies[0].name not in page, len(copies))
 
         def aged(hours):
             os.utime(copies[0], (time.time() - hours * 3600,) * 2)
@@ -164,13 +199,39 @@ def main():
               and "26 hours old" in late[0] and 'action="/backup"' in late[0], plain(late[0]) if late else "")
         save("control-room-alarm", home(), 1250)
         copies[0].unlink()
-        none = home()
+        none, none_list = home(), call(admin + "/backups", auth=True)
         call(admin + "/backup", form={}, auth=True)
-        check("7 no copy: alarm; after Back up now none", "There is no backup." in none and "0 kept" in plain(none)
+        check("7 no copy: alarm on both pages; after Back up now none",
+              "There is no backup." in none
+              and "There is no backup." in none_list and "0 kept" in plain(none_list)
               and 'id="backup-alarm"' not in home() and len(list(BACKUPS.glob("*.db"))) == 1)
 
         bare = urllib.request.urlopen(admin + "/statistics", timeout=10).read().decode()
         check("8 no login: no statistics", "spots found" not in bare and "Admin login" in bare)
+        bare = [urllib.request.urlopen(admin + path, timeout=10).read().decode()
+                for path in ("/log", "/backups")]
+        check("8 no login: no log, no backups", all("Admin login" in b for b in bare)
+              and "seed" not in bare[0] and 'id="backups"' not in bare[1])
+
+        page = call(admin + "/log", auth=True)
+        shown = log_lines(page)
+        seeds = [int(m[1]) for line in shown if (m := SEED_SHOWN.fullmatch(line))]
+        cut = [line[:50] for line in shown if (" end" in line or "xxxx" in line)
+               and not SEED_SHOWN.fullmatch(line)]
+        check("9 Log page: newest file (.10, not .9 or another name), its end up to 256 KiB, "
+              "newest on top, no cut line, markup as text",
+              f"server-{TODAY}.10.log</span>" in page and "decoy line" not in page
+              and "other line" not in page and 200 < len(seeds) < 262 and descending(seeds, 399)
+              and not cut and not shown[0].startswith("2000-") and "<b>" not in "".join(shown),
+              f"{len(shown)} lines, {len(seeds)} seeds {seeds[:1]}..{seeds[-1:]}, cut {cut[:1]}")
+        with open(LOGS / f"server-{TODAY}.10.log", "a", encoding="utf-8", newline="\n") as f:
+            f.write("".join(f"2000-01-02 00:00:00,000 INFO short {n:03d}\n" for n in range(600)))
+        again = log_lines(call(admin + "/log", auth=True))
+        shorts = [int(line.rsplit(" ", 1)[1]) for line in again if " INFO short " in line]
+        check("9 Refresh after 600 more lines: 500 lines, the newest short line on top of them, "
+              "no seed left", len(again) == 500 and descending(shorts, 599) and len(shorts) > 490
+              and not any(SEED_SHOWN.fullmatch(line) for line in again),
+              f"{len(again)}, {shorts[:2]}")
 
         save("control-room", home(), 1150)
         save("statistics", stats, 620)

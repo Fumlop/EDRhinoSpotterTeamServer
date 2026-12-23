@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.2
+
+No database change.
+
+- Admin page **Backups** in the menu: the list of copies and *Back up now* (back to this page after it), no longer on the control room; the *Backup missing* banner stays on both.
+- Admin page **Log** (main login only, not in an invited admin's menu): the last 500 lines of the newest file in `logs/`, read from its last 256 KiB, newest on top; *Refresh* loads it again.
+- Tests: `e2e/statistics_e2e.py` 21/21 (check 8 no login for both pages, check 9 Log page: newest file, byte and line caps, cut line, escaping, Refresh; 37 materials as in the plugin, was 38); `e2e/deposits_server_e2e.py` (26 Backups and Log pages, 31 invited admin).
+
 ## 3.0.1
 
 No database change.

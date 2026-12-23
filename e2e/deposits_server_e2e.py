@@ -613,14 +613,22 @@ def admin_invite_checks(first_env, admin_port):
     denied = [visit(f"/commanders/{cid('E2E Bea')}/{what}", ada, data).status_code for what, data in
               (("active", {"active": 0}), ("delete", {"confirm": "E2E Bea"}), ("role", {"role": "user"}), ("invite", {}), ("key", {}), ("blacklist", {"on": 1}))]
     denied += [visit(f"/commanders/{cid('E2E Cy')}/role", ada, {"role": "admin"}).status_code,
-               visit(f"/commanders/{cid('E2E Ada')}/invite", ada, {}).status_code, visit("/backup", ada, {}).status_code]
-    allowed = [visit(f"/commanders/{cid('E2E Cy')}/active", ada, {"active": 0}).status_code, visit("/deposits", ada).status_code]
+               visit(f"/commanders/{cid('E2E Ada')}/invite", ada, {}).status_code,
+               visit("/backup", ada, {}).status_code, visit("/log", ada).status_code]
+    allowed = [visit(f"/commanders/{cid('E2E Cy')}/active", ada, {"active": 0}).status_code,
+               visit("/deposits", ada).status_code, visit("/backups", ada).status_code]
+    seen_by_ada = home + visit("/", ada).text + visit("/backups", ada).text
     state = db("SELECT c.name, c.active, r.name FROM commander c JOIN role r ON r.id = c.role_id "
                "WHERE c.name IN ('E2E Bea', 'E2E Cy') ORDER BY c.name")
-    check("31 an invited admin: no links, roles, backups, disabling, deleting or keys of admins (403, not offered, nothing changed); commanders and deposits yes",
-          denied == [403] * 9 and allowed == [303, 200] and copies and sorted(os.listdir(folder)) == copies and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
-          and "/invite" not in home and "/role" not in home and "/backup" not in home + visit("/", ada).text
-          and visit("/statistics", ada).status_code == 200 and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
+    check("31 an invited admin: no links, roles, backup, log, disabling, deleting or keys of "
+          "admins (403, not offered, nothing changed); commanders, deposits, backup list yes",
+          denied == [403] * 10 and allowed == [303, 200, 200] and copies
+          and sorted(os.listdir(folder)) == copies
+          and state == [("E2E Bea", 1, "admin"), ("E2E Cy", 0, "user")]
+          and "/invite" not in home and "/role" not in home and 'href="/log"' not in seen_by_ada
+          and 'action="/backup"' not in seen_by_ada and 'id="backups"' in seen_by_ada
+          and visit("/statistics", ada).status_code == 200
+          and f"/commanders/{cid('E2E Bea')}/" not in home, f"{denied}, {allowed}, {state}")
 
     keys_of = dict(db("SELECT name, access_key FROM commander WHERE name IN ('E2E Bea', 'E2E Cy')"))
     cy, shown_bea = f"/commanders/{cid('E2E Cy')}/key", visit(f"/commanders/{cid('E2E Bea')}/key", main, {}).text
@@ -2440,13 +2448,31 @@ def main():
           re.sub(r"\s+", " ", home)[:300])
     backup_dir26 = os.path.join(os.path.dirname(first_db), "backups")
     before_b = set(os.listdir(backup_dir26)) if os.path.isdir(backup_dir26) else set()
-    made = requests.post(admin + "/backup", auth=auth, headers=origin, timeout=10, allow_redirects=False).status_code
+    made = requests.post(admin + "/backup", auth=auth, headers=origin, timeout=10,
+                         allow_redirects=False)
+    made, made_to = made.status_code, made.headers.get("location")
     after_b = set(os.listdir(backup_dir26)) if os.path.isdir(backup_dir26) else set()
     new_b = sorted(after_b - before_b)
     home = requests.get(admin + "/", auth=auth, timeout=5).text
-    check("26 Back up now: a new file in backups/, first in the folded list, no alarm",
-          made == 303 and len(new_b) == 1 and re.search(r'id="backups"><summary>.*?<td class="mono clip">([^<]+)', home, re.S)[1] == new_b[0]
-          and 'id="backups"><summary>' in home and 'id="backup-alarm"' not in home, f"{made}, {new_b}")
+    listed = requests.get(admin + "/backups", auth=auth, timeout=5).text
+    first_b = re.search(r'id="backups".*?<td class="mono clip">([^<]+)', listed, re.S)
+    check("26 Back up now: back to the Backups page, a new file in backups/, first in its list; "
+          "no list on the control room, no alarm",
+          made == 303 and made_to == "/backups" and len(new_b) == 1
+          and first_b and first_b[1] == new_b[0] and 'id="backups"' not in home
+          and 'id="backup-alarm"' not in home + listed, f"{made}, {made_to}, {new_b}")
+    log_page = requests.get(admin + "/log", auth=auth, timeout=5).text
+    log_pre = re.search(r'<pre class="mono" id="log"[^>]*>(.*?)</pre>', log_page, re.S)
+    log_lines = log_pre[1].split("\n") if log_pre else []
+    backed_up = f"admin: backup {new_b[0] if new_b else '?'}"
+    backup_at = next((n for n, line in enumerate(log_lines) if backed_up in line), None)
+    check("26 Log page: newest log file, newest line on top, the Back up now just made among "
+          "the top 10, a Refresh button and a menu link",
+          '<h1>Log</h1>' in log_page and backup_at is not None and backup_at < 10
+          and log_lines[0][:23] >= log_lines[-1][:23]
+          and re.search(r'<span class="mono">server-\d{4}-\d\d-\d\d\.\d+\.log</span>', log_page)
+          and '<form method="get" action="/log"' in log_page and 'href="/log"' in log_page,
+          f"{backup_at}, {len(log_lines)} lines, top {log_lines[:1]}")
     # A live deposit 35 m from a deleted one (uploads cannot make that pair: the second would match the first,
     # so the deleted copy is planted in the db): an upload 6 m from the deleted one updates the live one.
     near_live = requests.post(url26, json={"access_key": key_bob, "deposits": [entry("E2E Near", 50.0010, 60.0)]}, timeout=10).json()

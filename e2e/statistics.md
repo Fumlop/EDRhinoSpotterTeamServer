@@ -23,13 +23,19 @@ find, by the time of the mark. Latest finds: the 5 newest. Statistics: live depo
 - Markup in a commander's or body's name gets into the page. Check 6.
 - The alarm stays off although no backup was made, or is on all the time. Check 7: copies 24.5 h and 26 h
   old, no copy, and after *Back up now*.
-- The list of backups is open, or cannot be reached from the menu. Check 7.
+- The list of backups is on the control room, or cannot be reached from the menu (*Backups*). Check 7.
+- The backups or the log open without a login. Check 8.
+- Log page: an older file shown (a sort of the names as text puts `.9` after `.10`), or a file of another
+  name; more than the last 256 KiB read, or a line cut at its start; oldest on top; markup in a line
+  as markup; Refresh shows the old end, or more than 500 lines. Check 9: a seeded `.10` of 400 lines
+  of 1 KB, decoys `.9` and `server-other.log`, then 600 more lines and a second load.
 - The statistics are open without a login. Check 8.
 - The numbers are in the page, but not readable: the pngs, looked at by a person.
 
 ## Not covered
 
 - Other browsers than Edge.
-- What an invited admin sees: `deposits_server_e2e.py` check 31 (no *Back up now*).
+- What an invited admin sees: `deposits_server_e2e.py` check 31 (*Backups* without *Back up now*, no *Log*).
+- The Log page without a log file (`LOG_DIR` cannot be written): the page says the log is on the console.
 - A run across midnight UTC: the finds of "today" would be yesterday's.
 - Whether the prices are right: `deposits_server_e2e.py` check 21 compares them with the plugin's sheet.

@@ -205,6 +205,9 @@ MAX_BORDER_M = 20000
 # New map sets (commander + body) per commander per 24 h; over it the batch gets 429.
 MAP_SETS_PER_DAY = deposits_config.get('MAP_SETS_PER_DAY', 1000)
 
+# Age, h, under which a replaced upload token gets a WARN line.
+TOKEN_REPLACED_H = 24
+
 # Map sets per download page, and the JSON characters of points + centres after which a page ends
 # (at least one set a page): 200,000 are about 8,700 points; the plugin drops an answer over 2 MB.
 MAP_PAGE = deposits_config.get('MAP_PAGE', 50)
@@ -1263,6 +1266,22 @@ def _map_sets_today(session, commander, now):
     return session.scalar(statement)
 
 
+def _token_replaced(session, commander, now):
+    """WARN when the commander's upload token is replaced under TOKEN_REPLACED_H h after it was
+    issued (expires - TOKEN_DAYS)."""
+    UploadToken = deposits_orm.UploadToken
+    statement = (sqlalchemy.select(UploadToken.expires)
+                 .where(UploadToken.commander_id == commander.id))
+    expires = session.scalar(statement)
+    if expires is None:
+        return
+
+    age = now - (expires - datetime.timedelta(days=deposits_util.TOKEN_DAYS))
+    if age < datetime.timedelta(hours=TOKEN_REPLACED_H):
+        logger.warning(f'submit: CMDR {commander.name!r} upload token replaced after '
+                       f'{int(age.total_seconds() // 60)} min')
+
+
 def _seen_today(session, commander, now):
     """Seen rows this commander added in the last 24 h."""
     Seen = deposits_orm.Seen
@@ -1315,7 +1334,11 @@ def _write_batch(commander_id, deposits, token, counts, now, seen, seen_counts, 
                                f'sets in 24 h, batch refused')
                 raise fastapi.HTTPException(status_code=429, detail="Daily limit of map sets")
 
-            issued = deposits_util.issue_token(session, commander, now) if token is None else None
+            issued = None
+            if token is None:
+                _token_replaced(session, commander, now)
+                issued = deposits_util.issue_token(session, commander, now)
+
             session.commit()
         except fastapi.HTTPException:
             raise
