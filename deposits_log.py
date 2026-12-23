@@ -60,14 +60,7 @@ class DayFiles(logging.Handler):
             self.handleError(record)
 
     def _files(self):
-        """(date, n, path) of every log file, oldest first."""
-        found = []
-        for name in os.listdir(self.folder):
-            match = _NAME.fullmatch(name)
-            if match:
-                found.append((match.group(1), int(match.group(2)), os.path.join(self.folder, name)))
-
-        return sorted(found)
+        return log_files(self.folder)
 
     def _open(self, day, need):
         """Continue the newest file of `day`, or start the next one when `need` more bytes do
@@ -98,6 +91,27 @@ class DayFiles(logging.Handler):
                 # Open in another program on Windows: the next new file tries again.
                 with contextlib.suppress(OSError):
                     os.remove(path)
+
+
+def log_files(folder):
+    """(date, n, path) of every log file in `folder`, oldest first."""
+    found = []
+    for name in os.listdir(folder):
+        match = _NAME.fullmatch(name)
+        if match:
+            found.append((match.group(1), int(match.group(2)), os.path.join(folder, name)))
+
+    return sorted(found)
+
+
+def newest_file():
+    """Path of the newest log file in LOG_DIR; None without one or when LOG_DIR cannot be read."""
+    try:
+        found = log_files(LOG_DIR)
+    except OSError:
+        return None
+
+    return found[-1][2] if found else None
 
 
 def _is_file(stream):

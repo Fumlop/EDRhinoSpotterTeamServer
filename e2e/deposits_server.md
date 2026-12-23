@@ -253,7 +253,10 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     CSRF by Origin and by Sec-Fetch-Site as a browser sends it, LAN address not
     answering, escaping, add / disable / role / delete / backup, signed token,
     a live deposit winning over a nearer deleted one, admin deletes racing
-    uploads for distinct revs.
+    uploads for distinct revs. Backups and Log pages (3.0.2): *Back up now* not back on the
+    Backups page, the new copy not first in its list, the list still on the control room; the Log
+    page without the admin line of that backup near its top, oldest on top, no Refresh or menu
+    link. Caps, file choice and escaping of the Log page: `statistics_e2e.py` check 9.
 27. Plugin 8.1.0 on Dan's PC (own db, own upload_data.json) against server 1.2.0
     (the check-26 server, Cara uploads by request). Ways it can fail, each checked:
     - downloaded bookmark without `team`, `server_id`, the spotter's terrain or
@@ -300,7 +303,8 @@ Server Python: `DEPOSITS_VPY=<python.exe>` runs the server and CLI with another 
     from the test's own RFC 6238 code, checked against the RFC's test value. Session time cut to
     4 s in one server for the expiry.
 31. Further admins by one-time link, proxy played as in 30: link page, wrong entries, 6 uses at once,
-    mixed-up logins, rights of an invited admin, a new commander (key shown instead of a link, Full member made a
+    mixed-up logins, rights of an invited admin (Backups page without *Back up now*; no Log page, no
+    menu link to it), a new commander (key shown instead of a link, Full member made a
     trial or a trial a full member, badge and filter of an unopened link), the key link names the admin page, opens there,
     or comes without the security headers, the key page (shows a key, opens by GET), key replaced (old key or its
     upload token still works, made by a double click or a reload, for an admin by an invited one), the

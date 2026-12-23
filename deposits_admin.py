@@ -29,6 +29,7 @@ import sqlalchemy.orm
 import uvicorn
 
 import deposits_config
+import deposits_log
 import deposits_login
 import deposits_orm
 import deposits_stats
@@ -294,12 +295,7 @@ p { margin: 0; }
 .stat.day { border-color: var(--accent); } .day b { font-size: 22px; line-height: 1.2; }
 .alarm { border: 2px solid var(--bad); } .alarm form { margin-left: auto; }
 .alarm .lamp { background: var(--bad); border-radius: 0; }
-.folded > summary { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline;
-  padding: 12px 16px; cursor: pointer; list-style: none; }
-.folded > summary::-webkit-details-marker { display: none; }
-.folded > summary::before { content: "\\25B8"; font-family: var(--mono); color: var(--accent); }
-.folded[open] > summary::before { content: "\\25BE"; }
-.folded > div { display: grid; gap: 12px; justify-items: start; padding: 0 16px 16px;
+.stack { display: grid; gap: 12px; justify-items: start; padding: 12px 16px 16px;
   overflow-x: auto; }
 .finds { list-style: none; margin: 0; padding: 4px 16px; }
 .finds li { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 9px 0;
@@ -344,7 +340,14 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f0
 
 NAV = (('/', 'Control room'), ('/commanders', 'Commanders'), ('/deposits', 'Deposits'),
        ('/maps', 'Maps'), ('/statistics', 'Statistics'), ('/blacklist', 'Blacklist'),
-       ('/?show=backups#backups', 'Backups'))
+       ('/backups', 'Backups'), ('/log', 'Log'))
+
+# Main login only: the log holds every admin's changes, commander names and login addresses.
+MAIN_ONLY = ('/log',)
+
+# Log page: lines shown, and bytes read for them from the end of the newest log file.
+LOG_LINES = 500
+LOG_TAIL_BYTES = 256 * 1024
 
 
 def _local(host):
@@ -529,8 +532,9 @@ def _page(title, body, here=''):
     """Whole page: side bar with NAV (`here` = the href marked current), `title` as h1,
     then `body`."""
     current = ' class="on" aria-current="page"'
+    main = _admin.get() == ''
     links = ''.join(f'<a href="{href}"{current if href == here else ""}>{label}</a>'
-                    for href, label in NAV)
+                    for href, label in NAV if main or href not in MAIN_ONLY)
 
     return _html(title, (
         f'<a class="skip" href="#main">Skip to content</a>'
@@ -1048,9 +1052,9 @@ def _age(seconds):
     return _plural(hours, 'hour') if hours < 48 else _plural(hours // 24, 'day')
 
 
-def _backup_parts(unfolded):
-    """(banner when the newest backup is missing or late, else ''; list of the backups, folded
-    unless `unfolded`)."""
+def _backup_parts():
+    """(banner when the newest backup is missing or late, else ''; panel with the list of the
+    backups)."""
     age = deposits_util.backup_age()
     copies = _backups()
     button, advice = '', 'Tell the main admin.'
@@ -1077,19 +1081,15 @@ def _backup_parts(unfolded):
     rows = ''.join(f'<tr><td class="mono clip">{_e(n)}</td><td class="mono">{b / 1e6:.1f} MB</td>'
                    f'</tr>' for n, b in copies)
 
-    here = ' open' if unfolded else ''
-
-    return alarm, (f'<details class="panel folded" id="backups"{here}><summary>'
-                   f'<h2>Backups</h2><span class="dim">{state}, {len(copies)} kept</span></summary><div>'
-                   f'<p class="dim">The server backs up at start and every '
-                   f'{deposits_util.BACKUP_HOURS} h; '
-                   f'{deposits_util.BACKUPS_KEPT} are kept. Undo a delete: restore one.</p>{button}'
-                   f'<table>{_heads("File", "Size")}{rows}'
-                   f'</table></div></details>')
+    return alarm, (f'<div class="panel stack" id="backups">'
+                   f'<p class="dim" style="margin:0">{state}, {len(copies)} kept. The server backs '
+                   f'up at start and every {deposits_util.BACKUP_HOURS} h; '
+                   f'{deposits_util.BACKUPS_KEPT} are kept. Undo a delete: restore one.</p>'
+                   f'{button}<table>{_heads("File", "Size")}{rows}</table></div>')
 
 
 @app.get('/')
-def home(spots: str = '3m', show: str = ''):
+def home(spots: str = '3m'):
     span = spots if spots in SPOT_SPANS else '3m'
     now = _now()
     edges = _spot_edges(span, now)
@@ -1104,7 +1104,7 @@ def home(spots: str = '3m', show: str = ''):
     size_mb = os.path.getsize(deposits_orm.DB_FILEPATH) / 1e6
     lamp, release = _release_line()
     active = sum(1 for c in commanders if c.active)
-    alarm, backups = _backup_parts(show == 'backups')
+    alarm, _ = _backup_parts()
 
     if newest:
         when = (f'<span class="big">{newest:%H:%M}</span>'
@@ -1134,8 +1134,55 @@ def home(spots: str = '3m', show: str = ''):
 {_find_card(best, now)}
 </div>
 {_latest_section(finds, best, now)}
-{_spots_section(span, edges, spot_counts)}
-{backups}""", '/')
+{_spots_section(span, edges, spot_counts)}""", '/')
+
+
+@app.get('/backups')
+def backups_page():
+    alarm, backups = _backup_parts()
+
+    return _page('Backups', f'{alarm}{backups}', '/backups')
+
+
+def _log_tail():
+    """(file name, last LOG_LINES lines newest first) of the newest log file; (None, []) without
+    one. Reads at most LOG_TAIL_BYTES from its end."""
+    path = deposits_log.newest_file()
+    if path is None:
+        return None, []
+
+    with open(path, 'rb') as file:
+        size = file.seek(0, os.SEEK_END)
+        start = max(0, size - LOG_TAIL_BYTES)
+        file.seek(start)
+        lines = file.read().decode('utf-8', 'replace').splitlines()
+
+    # Started inside a line: drop its end.
+    if start:
+        lines = lines[1:]
+
+    return os.path.basename(path), lines[-LOG_LINES:][::-1]
+
+
+@app.get('/log', dependencies=[fastapi.Depends(_main_login)])
+def log_page():
+    name, lines = _log_tail()
+    refresh = ('<form method="get" action="/log" style="margin-left:auto">'
+               '<button class="ghost">Refresh</button></form>')
+
+    if name is None:
+        folder = os.path.basename(os.path.normpath(deposits_log.LOG_DIR))
+        head = f'<span class="dim">No log file in {_e(folder)}/: the log is on the console.</span>'
+        text = ''
+    else:
+        head = (f'<span class="mono">{_e(name)}</span>'
+                f'<span class="dim">last {_plural(len(lines), "line")}, newest on top, '
+                f'local time</span>')
+        text = (f'<div class="panel"><pre class="mono" id="log" style="margin:0;padding:8px 16px;'
+                f'white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px">'
+                f'{_e(chr(10).join(lines))}</pre></div>')
+
+    return _page('Log', f'<div class="banner">{head}{refresh}</div>{text}', '/log')
 
 
 def _share_row(spots):
@@ -1607,7 +1654,7 @@ def make_invite(request: fastapi.Request, commander_id: int):
 def backup_now():
     _log(f'backup {os.path.basename(deposits_util.backup())}')
 
-    return _back()
+    return _back('/backups')
 
 
 def _delete(session, deposits):

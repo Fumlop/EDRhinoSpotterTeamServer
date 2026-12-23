@@ -39,7 +39,7 @@ deposits, bodies with a spot, PML maps and commanders, newest upload, database s
 *Find of the day* (FOD): the spot worth most on the newest day (UTC) with a find, rigs x average price of the
 material. *Latest finds*: the five newest.
 *Spots scouted* shows how many spots were marked over time: *12m*, *6m*, *3m*, *1m* or *1d*.
-*Backups* are folded; a red *Backup missing* on top says when there is none, or the newest is over an hour late.
+A red *Backup missing* on top says when there is no backup, or the newest is over an hour late.
 
 ![Statistics](docs/admin-statistics.png)
 
@@ -101,7 +101,9 @@ the first invitation.
 deposits with everyone at their next download. Every admin can change the list; the log names the invited admin who did.
 The database, its backups and the log hold these systems too.
 
-**Backups**: the list of copies in `backups/`, *Back up now*.
+**Backups**: the list of copies in `backups/`, *Back up now*; the same *Backup missing* banner as the control room.
+
+**Log** (main login only): the last 500 lines of the newest file in `logs/`, newest on top; *Refresh* reads it again.
 
 ### Admin page access
 
@@ -124,7 +126,7 @@ The database, its backups and the log hold these systems too.
   and the code if they set one up. Without it a stolen password is enough to get in. Make the link at
   the address they will use, not through the SSH tunnel.
   They can do everything, deleting deposits and commanders included, except make links or backups,
-  change roles, and disable or delete admins: only the main login (`ADMIN_PASSWORD`) can. The server log names who changed what. *Disable*, the role *user*,
+  read the log, change roles, and disable or delete admins: only the main login (`ADMIN_PASSWORD`) can. The server log names who changed what. *Disable*, the role *user*,
   *Delete* or a new link end their login at once; a new link is also the way back after a lost phone.
 
 ### Authenticator code (TOTP)
